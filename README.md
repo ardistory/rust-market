@@ -18,14 +18,21 @@ Quotes and charts come from the public [biquote.io](https://biquote.io) API — 
 
 Get the latest APK from [**Releases**](https://github.com/ardistory/rust-market/releases/latest):
 
-- `rust-market-0.1.2.apk` — signed release build, version 0.1.2 (versionCode 3)
+- `rust-market-0.1.3.apk` — signed release build, version 0.1.3 (versionCode 4)
 - Includes `arm64-v8a` and `x86_64` native libraries
-- Minimum Android 8.0 (API 26), target SDK 35
+- Minimum Android 8.0 (API 26), target Android 16 (API 36), 16 KB page size compatible
 - Package: `dev.rustmarket`
 
-Install it on a device (`adb install rust-market-0.1.2.apk` or copy it to the phone and open it).
+Install it on a device (`adb install rust-market-0.1.3.apk` or copy it to the phone and open it).
 The APK is signed with a self-generated release key, so allow installation from unknown sources if
 Android asks. The repo itself does not contain APKs; binaries are attached to Releases.
+
+## Google Play
+
+Version 0.1.3 is the Play-target build: target SDK 36, 16 KB native page alignment, predictive back,
+and the store graphics and privacy policy in this repository. See
+[`store/listing.md`](store/listing.md) for the listing text, declaration answers and Play Console
+checklist. Publishing on Google Play requires the account owner's Play Console account.
 
 ## Features
 
@@ -81,6 +88,8 @@ Open **Settings** (sliders icon in the header) to configure:
 
 - Light/dark theme toggle, manual refresh, local persistence of watchlist, alerts, chart style and
   ringtone settings.
+- Predictive back navigation: back closes open drawers/sheets; back on the main screen exits to
+  the launcher while the alert monitor keeps running in the background.
 - Desktop build shares the UI and uses a native file dialog to attach a ringtone file; audio
   preview/playback is implemented on Android only.
 
@@ -168,9 +177,13 @@ cd android
 # Release APK
 ./gradlew assembleRelease
 # -> app/build/outputs/apk/release/app-release.apk
+
+# Release Android App Bundle for Google Play
+./gradlew bundleRelease
+# -> app/build/outputs/bundle/release/app-release.aab
 ```
 
-On Windows use `.\android\gradlew.bat -p android assembleRelease`.
+On Windows use `.\android\gradlew.bat -p android assembleRelease bundleRelease`.
 
 ABIs are controlled by `cpui.abis` in `android/gradle.properties` (default: `arm64-v8a,x86_64`).
 Override per build with `-Pcpui.abis=arm64-v8a`.
@@ -207,25 +220,30 @@ cargo build --release
 │   ├── lib.rs          # Module wiring and android_main
 │   └── main.rs         # Desktop entry point
 ├── android/            # Gradle project (Java layer + manifest + resources)
-├── docs/screenshots/   # README screenshots
+├── docs/               # Landing page, privacy policy and README screenshots (GitHub Pages /docs)
+├── store/              # Play Store icon, feature graphic and listing/declaration checklist
 ├── scripts/            # Small API probe scripts
 ├── memory/             # Development notes and build/test findings
-├── dist/               # Local release APK output (gitignored; uploaded to Releases)
+├── dist/               # Local release APK/AAB output (gitignored; APK uploaded to Releases)
 └── Cargo.toml
 ```
 
 ## Known limitations
 
-- **Activity recreation on Android**: the app is built on CPUI 0.4.3 and winit 0.30.13. In that
-  stack, destroying/recreating the `NativeActivity` waits for the native event loop to return, but
-  winit's Android backend never exits on `MainActivity` destroy. If Android recreates the activity
-  because of a configuration change not listed in `AndroidManifest.xml` (for example an overlay /
-  asset-path configuration change right after boot), teardown can hang and Android shows
-  "RustMarket isn't responding". Launching the app once the system has settled avoids the trigger.
-  A proper fix requires patching the upstream crates.
-- **Full-screen alerts on Android 14+**: if the full-screen alert does not appear over the lock
-  screen, allow full-screen notifications for Rust Market in Android settings. Some device vendors
-  may also require excluding the app from battery optimization for reliable background alerts.
+- **Activity teardown on Android**: the app is built on CPUI 0.4.3 and winit 0.30.13, whose
+  Android backend never exits the event loop when the native activity is destroyed. Version 0.1.3
+  mitigates this: common configuration changes (font scale, locale, layout direction, dark mode,
+  density and screen size) are handled without recreating the activity, and
+  `MainActivity.onDestroy()` ends the process before the native teardown can deadlock; the sticky
+  foreground service then restarts and keeps monitoring alerts. A configuration change not listed
+  in `AndroidManifest.xml` (for example the system's asset-path change right after boot) can still
+  recreate the activity, so launching the app once the system has settled avoids it. A complete
+  fix requires patching the upstream crates.
+- **Full-screen alerts on Android 14+**: Android only grants full-screen notification permission
+  automatically to calling and alarm apps. Rust Market asks once for this permission in system
+  settings; if it is declined or later revoked, alerts fall back to a heads-up notification with
+  sound, vibration and a Stop sound action. Some device vendors may also require excluding the app
+  from battery optimization for reliable background alerts.
 - **Custom symbols**: symbols not in the catalogue can be added manually, but prices and charts
   only appear if biquote accepts and returns data for that code.
 - **Catalogue coverage**: the Add pair catalogue lists instruments quoted within the last 7 days;

@@ -15,16 +15,26 @@ Telegram integration is **not** implemented (only listed as an old "next step").
 
 ## Current Version & Deliverables
 
-- Version 0.1.2 (versionCode 3). Latest verified APK: `dist\rust-market-0.1.2.apk` (~12.4 MB,
-  arm64-v8a + x86_64). Earlier: `dist\rust-market-0.1.0.apk`, `0.1.1.apk`.
-- GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`),
-  release <https://github.com/ardistory/rust-market/releases/tag/v0.1.2> with asset
-  `rust-market-0.1.2.apk` (12,429,215 bytes). APKs are gitignored and published only as Release
-  assets. Auth for pushes/API: token from `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`),
-  passed ephemerally via `GIT_CONFIG_*` env vars (never stored in remote/config).
-- Release build: `.\android\gradlew.bat -p android assembleRelease --console=plain`
-  (signs with `android/keystore.properties` if present). `cpui.abis` defaults to `arm64-v8a`;
-  add `x86_64` (e.g. in `android/gradle.properties` or `-Pcpui.abis=arm64-v8a,x86_64`) for the emulator.
+- Version 0.1.3 (versionCode 4) = Play-target build: targetSdk 36, compileSdk 36, minSdk 26,
+  16 KB page-size aligned. Local outputs: `dist\rust-market-0.1.3.apk` (12,429,215 bytes) and
+  signed `dist\rust-market-0.1.3.aab` (5,537,878 bytes), both arm64-v8a + x86_64. AAB validated
+  with bundletool 1.18.3 (`PAGE_ALIGNMENT_16K`, ELF LOAD align 0x4000). Earlier APKs: 0.1.0,
+  0.1.1, 0.1.2.
+- GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`), releases
+  `v0.1.2` and `v0.1.3` (asset `rust-market-0.1.3.apk`). APKs/AABs are gitignored and published
+  only as Release assets. Auth for pushes/API: token from `~/.config/opencode/opencode.jsonc`
+  (`mcp.github.headers`), passed ephemerally via `GIT_CONFIG_*` env vars (never stored in
+  remote/config).
+- Play Store preparation: listing text + Console checklist in `store/listing.md`; icon
+  `store/icon-512.png` (512x512 ARGB), feature graphic `store/feature-graphic.png` (1024x500
+  RGB); `docs/index.html` and `docs/privacy.html` served via GitHub Pages (branch `main`, `/docs`):
+  <https://ardistory.github.io/rust-market/> and
+  <https://ardistory.github.io/rust-market/privacy.html>. **Not yet published on Play**; user must
+  own/verify Play Console account, supply public contact email, record FGS declaration video,
+  upload `rust-market-0.1.3.aab`.
+- Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
+  (signs with `android/keystore.properties` if present). `cpui.abis` in `android/gradle.properties`
+  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.1.3.{apk,aab}`.
 - Desktop build: `cargo build --release` (builds, but desktop runtime has not been UI-tested on this machine).
 
 ## Features Implemented in 0.1.2
@@ -120,13 +130,22 @@ rust-market/
 
 ### Emulator Testing Notes
 
-- AVD `rustmarket` (1080x2400, 420 dpi, userdebug google_apis image, API 35/36). Launch:
+- AVD `rustmarket` (API 33 google_apis_playstore x86_64, 1080x2400, 420 dpi) is the old test AVD.
+- **AVD `rustmarket36`** = API 36 Google Play x86_64 16 KB page-size image
+  (`system-images;android-36;google_apis_playstore_ps16k;x86_64`, installed via sdkmanager), pixel_7
+  profile 1080x2400 420 dpi, 2 GB RAM. `getconf PAGE_SIZE` = 16384, `ro.build.version.sdk` = 36.
+  Cold boot ~90 s; wait ≥20 s more after `sys.boot_completed=1`. Launch:
   ```powershell
   $env:ANDROID_AVD_HOME='D:\Aplikasi\AndroidSDK\avd'
-  Start-Process 'D:\Aplikasi\AndroidSDK\emulator\emulator.exe' -ArgumentList '-avd','rustmarket','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect' -WindowStyle Hidden -RedirectStandardOutput 'S:\Downloads\cache\opencode\emu_out.log' -RedirectStandardError 'S:\Downloads\cache\opencode\emu_err.log'
+  Start-Process 'D:\Aplikasi\AndroidSDK\emulator\emulator.exe' -ArgumentList '-avd','rustmarket36','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect' -WindowStyle Hidden -RedirectStandardOutput 'S:\Downloads\cache\opencode\emu36_out.log' -RedirectStandardError 'S:\Downloads\cache\opencode\emu36_err.log'
   ```
-  adb at `D:\Aplikasi\AndroidSDK\platform-tools\adb.exe`, device `emulator-5554`. Cold boot ~30–50 s.
-  The emulator process occasionally vanishes after ~5–6 min uptime with no crash log; data persists, just restart.
+  Google Play image is non-rootable; first run asks POST_NOTIFICATIONS ("Allow"), battery
+  optimization ("Allow"), and full-screen intent if `NotificationManager.canUseFullScreenIntent()`
+  is false. `dumpsys package` shows targetSdk=36, versionCode=4, versionName=0.1.3.
+  The emulator still vanishes after ~8 min uptime (no crash log); data persists, just restart.
+  AAB test: `java -jar S:\Downloads\cache\opencode\bundletool.jar build-apks --bundle=dist\rust-market-0.1.3.aab --output=S:\Downloads\cache\opencode\rm013.apks --connected-device --overwrite`
+  then `install-apks --apks=...`; generated APKs are debug-signed, so uninstall the release-signed
+  app first (otherwise `INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
 - **Wait ≥ 20 s after `sys.boot_completed=1` before launching the app** (see ANR note below).
 - Screenshots are 1080x2400; chat previews are 923x2048 → multiply preview coordinates by **1.170** for
   adb taps. To avoid coordinate mistakes, measure on the full-res PNG with System.Drawing (scan dark
@@ -168,6 +187,31 @@ rust-market/
 - Screenshots: `S:\Downloads\cache\opencode\v012_*.png` (latest: `v012_r3_*.png` for remove/readd/
   alert delete/Area switch/settings).
 
+### Verified on Emulator API 36 / 16 KB pages (0.1.3)
+
+- `adb install -r dist\rust-market-0.1.3.apk` on `rustmarket36` succeeds; launches without native
+  crash; UI edge-to-edge with insets respected (`p36_after_battery.png`).
+- Predictive back (default `enableOnBackInvokedCallback=true`): back closes Add Pair sheet via
+  CPUI `OnBackInvokedCallback`; back on main finishes activity, `onDestroy` kills process, log
+  `Process dev.rustmarket (pid ...) has died`, `Scheduling restart of crashed service
+  dev.rustmarket/.AlertService`, service restarts as new pid with foreground notification
+  (`foregroundId=1001`, `types=0x40000000`, `isForeground=true`). No ANR. **Do NOT set
+  `enableOnBackInvokedCallback="false"`**: back key then reached neither the callback nor
+  `onBackPressed` (NativeActivity/winit consumed it), so back did nothing on main and in sheets.
+- Config changes: font scale 1.15 and `cmd uimode night yes/no` → same ActivityRecord, same pid,
+  no recreation/ANR (`configChanges` extended with `locale|layoutDirection|fontScale|fontWeightAdjustment`).
+- Detail sheet renders (Area chart, interval tabs, style switch); Settings drawer renders; Alerts
+  tab renders. Created BTCUSD Above 40000 alert via UI: Rust UI showed Triggered, AlertService
+  logged `Alert triggered: BTCUSD is above 40000.00 (now 49304.65)`, posted `rm_alert` notification
+  (`id=2001`, HIGH_PRIORITY, category=alarm, action 1 Stop sound) + heads-up notification with
+  "Stop sound". Alert notification left on screen; fresh install from AAB cleared data.
+- `bundletool build-apks --connected-device` from `dist\rust-market-0.1.3.aab` succeeded and
+  `install-apks` installed after uninstalling release APK; app launched (permission prompt).
+  AAB manifest minSdkVersion=26, targetSdkVersion=36; device-spec APK generated by bundletool has
+  minSdk=32 (device-optimized, expected).
+- No `FATAL EXCEPTION` / `Fatal signal` / `ANR in` / native linker errors in logcat.
+- Screenshots: `S:\Downloads\cache\opencode\p36_*.png`.
+
 ### Known Issue: ANR on Activity recreation / Destroy (pre-existing CPUI 0.4.3 + winit 0.30.13 limitation)
 
 - Symptom: "RustMarket isn't responding" (ANR, main thread blocked in
@@ -183,13 +227,33 @@ rust-market/
   destroyed → deadlock. `android:configChanges` in the manifest covers orientation/screenSize/
   screenLayout/smallestScreenSize/keyboard/keyboardHidden/uiMode/density, but assetsPaths and
   fontScale/fontWeightAdjustment/locale etc. are not covered (assetsPaths is not a public manifest flag).
-- Mitigation used: don't launch the app within the first ~20 s after emulator cold boot (overlays settle);
-  normal launches are unaffected. A real fix would require patching winit (exit event loop on Destroy)
-  and CPUI (replace stale AndroidApp, stop background threads) — out of scope for 0.1.2.
+- Mitigations added in 0.1.3:
+  - `android:configChanges` extended with `locale|layoutDirection|fontScale|fontWeightAdjustment`
+    (font scale 1.15 and dark mode changes verified: same ActivityRecord/pid, no ANR).
+  - `MainActivity.onDestroy()` calls `android.os.Process.killProcess(android.os.Process.myPid())`
+    before `super.onDestroy()`, so the native teardown deadlock cannot block the main thread. The
+    process dies silently; Android restarts the sticky `AlertService` (logs it as "crashed service"
+    restart, no crash dialog), which independently polls biquote and triggers alerts. Verified with
+    back-to-exit on API 36 (new service pid within ~1.3 s, no ANR).
+  - Predictive back left enabled (default for targetSdk 36). Back closes CPUI drawers via
+    `OnBackInvokedCallback`; on main screen system finishes the activity. Earlier idea of setting
+    `enableOnBackInvokedCallback="false"` was wrong: back events were swallowed (neither callback
+    nor `onBackPressed` ran) and back did nothing. Removed in final 0.1.3 build.
+  - Still launch the app ≥20 s after cold boot on the emulator (asset-path config change right
+    after boot is not a public manifest flag; activity recreation there could still be abrupt).
+  - A complete fix still needs upstream winit/CPUI changes (exit event loop on Destroy, replace
+    stale AndroidApp, stop background threads).
 - Not caused by app features; desktop build unaffected.
+- Background polling in `AlertService.runLoop` uses `HttpURLConnection` to biquote `/api/latest`
+  and `config.json` written by Rust; alert keys `SYMBOL|Condition|price` in SharedPreferences
+  `rm_service`/`triggered` prevent retrigger until price crosses back or alert is removed.
 
 ### Possible Next Steps
 
+- Publish on Google Play: requires user Play Console account ($25 + identity verification), public
+  contact email, FGS declaration video link (short screen recording: create alert → background →
+  alert fires), and for new personal accounts 12 testers opted in for 14 days before production.
+  After production access, upload `dist\rust-market-0.1.3.aab`.
 - Patch/fork winit Android event loop + CPUI `APP` handling so activity recreation/finish is safe.
 - Desktop runtime UI verification (file dialog import + log output; preview is Android-only).
 - Optional: expand ringtone start options (currently 00:00–15:55), larger catalogue windows.

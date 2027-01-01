@@ -34,6 +34,17 @@ public class MainActivity extends dev.cpui.CpuiActivity {
     }
 
     @Override
+    protected void onDestroy() {
+        // CPUI 0.4.3 / winit 0.30.13 cannot tear down the native activity: android-activity waits
+        // for the Rust event loop to exit, but winit never leaves it, so super.onDestroy() would
+        // block the main thread until Android reports an ANR (for example when the activity is
+        // recreated for a configuration change not listed in configChanges). End the process
+        // instead: the system restarts the sticky AlertService, which keeps monitoring alerts.
+        android.os.Process.killProcess(android.os.Process.myPid());
+        super.onDestroy();
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         startMonitor();

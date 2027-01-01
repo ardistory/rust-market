@@ -17,6 +17,7 @@
 
 # Packaged binaries are published as GitHub Release assets, not committed
 *.apk
+*.aab
 
 # Local editor / agent config
 .claude/

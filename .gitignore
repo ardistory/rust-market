@@ -1,0 +1,30 @@
+# Build output
+/target
+/dist
+/tools
+
+# Android / Gradle
+/android/.gradle
+/android/build
+/android/app/build
+/android/.kotlin
+/android/local.properties
+
+# Release signing (never commit keys or passwords)
+/android/keystore.properties
+*.jks
+*.keystore
+
+# Packaged binaries are published as GitHub Release assets, not committed
+*.apk
+
+# Local editor / agent config
+.claude/
+.idea/
+.vscode/
+*.iml
+
+# OS / logs
+.DS_Store
+Thumbs.db
+*.log

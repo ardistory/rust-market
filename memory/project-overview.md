@@ -17,6 +17,11 @@ Telegram integration is **not** implemented (only listed as an old "next step").
 
 - Version 0.1.2 (versionCode 3). Latest verified APK: `dist\rust-market-0.1.2.apk` (~12.4 MB,
   arm64-v8a + x86_64). Earlier: `dist\rust-market-0.1.0.apk`, `0.1.1.apk`.
+- GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`),
+  release <https://github.com/ardistory/rust-market/releases/tag/v0.1.2> with asset
+  `rust-market-0.1.2.apk` (12,429,215 bytes). APKs are gitignored and published only as Release
+  assets. Auth for pushes/API: token from `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`),
+  passed ephemerally via `GIT_CONFIG_*` env vars (never stored in remote/config).
 - Release build: `.\android\gradlew.bat -p android assembleRelease --console=plain`
   (signs with `android/keystore.properties` if present). `cpui.abis` defaults to `arm64-v8a`;
   add `x86_64` (e.g. in `android/gradle.properties` or `-Pcpui.abis=arm64-v8a,x86_64`) for the emulator.

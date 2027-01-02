@@ -15,14 +15,16 @@ Telegram integration is **not** implemented (only listed as an old "next step").
 
 ## Current Version & Deliverables
 
-- Version 0.2.0 (versionCode 6) = pair-removal confirmation dialog + anti-crash hardening
-  (Rust UI/workers/locks/config writes + Android Java service/activity guards) + desktop release.
-  targetSdk 36, compileSdk 36, minSdk 26, 16 KB page-size aligned. Local outputs:
-  `dist\rust-market-0.2.0.apk`, `dist\rust-market-0.2.0.aab` (arm64-v8a + x86_64) and
-  `dist\rust-market-0.2.0-windows-x64.exe`. Earlier builds: 0.1.0, 0.1.1, 0.1.2, 0.1.3
-  (versionCode 4, Play-target baseline), 0.1.4 (versionCode 5, `:monitor` isolation).
+- Version 0.2.1 (versionCode 7) = alert ringtone playback routed through Android's alarm stream
+  (`AudioAttributes.USAGE_ALARM` → `STREAM_ALARM`, system default + custom track), so alerts stay
+  audible in Do Not Disturb when the DND policy allows alarms. targetSdk 36, compileSdk 36,
+  minSdk 26, 16 KB page-size aligned. Local outputs: `dist\rust-market-0.2.1.apk`,
+  `dist\rust-market-0.2.1.aab` (arm64-v8a + x86_64) and
+  `dist\rust-market-0.2.1-windows-x64.exe`. Earlier builds: 0.1.0, 0.1.1, 0.1.2, 0.1.3
+  (versionCode 4, Play-target baseline), 0.1.4 (versionCode 5, `:monitor` isolation),
+  0.2.0 (versionCode 6, pair-removal confirmation dialog + anti-crash hardening).
 - GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`), releases
-  `v0.1.2`, `v0.1.3`, `v0.1.4` and `v0.2.0` (Android APK + Windows x64 exe). APKs/AABs/exes are
+  `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.2.0` and `v0.2.1` (Android APK + AAB + Windows x64 exe). APKs/AABs/exes are
   gitignored and published only as Release assets. Auth for pushes/API: token from
   `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed ephemerally via
   `GIT_CONFIG_*` env vars (never stored in remote/config).
@@ -32,12 +34,12 @@ Telegram integration is **not** implemented (only listed as an old "next step").
   <https://ardistory.github.io/rust-market/> and
   <https://ardistory.github.io/rust-market/privacy.html>. **Not yet published on Play**; user must
   own/verify Play Console account, supply public contact email, record FGS declaration video,
-  upload `rust-market-0.2.0.aab`.
+  upload `rust-market-0.2.1.aab`.
 - Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
   (signs with `android/keystore.properties` if present). `cpui.abis` in `android/gradle.properties`
-  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.2.0.{apk,aab}`.
+  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.2.1.{apk,aab}`.
 - Desktop build: `cargo build --release` → `target\release\rust-market.exe`; copies to
-  `dist\rust-market-0.2.0-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
+  `dist\rust-market-0.2.1-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
   window `RustMarket` responding); full desktop UI interaction limited.
 
 ## Features Implemented in 0.1.2
@@ -73,6 +75,12 @@ Telegram integration is **not** implemented (only listed as an old "next step").
     `duration_sec` via `STOP_RING`; falls back to default ringtone if disabled/unattached/failed;
     if `start >= trackMs - 250` falls back to 0 with a log warning. `ACTION_PREVIEW` handled after
     `startForeground`; `ACTION_STOP_RING` returns before `startForeground`.
+  - 0.2.1: both `MediaPlayer` and default `Ringtone` set `ringtoneAttributes()` to
+    `USAGE_ALARM` + `CONTENT_TYPE_SONIFICATION`, routing playback to `STREAM_ALARM`. Under DND
+    Priority on API 36, `dumpsys audio` now reports `usage=USAGE_ALARM ... mutedState:none` for
+    default and custom tracks (0.2.0 used `USAGE_NOTIFICATION_RINGTONE`, muted with
+    `mutedState:opPlayAudio` while DND was on). Notification channel sound remains null; alert
+    audio is still played/looped only by `AlertService`.
   - Alert `decimals` passed from Rust (`item.optInt("decimals", default)`, clamped 0..8) so custom
     symbols format prices correctly in alerts/notifications.
 - **JNI bridge** (`src/android.rs`): `cpui::AndroidApp` stored in `OnceLock`; `JavaVM::from_raw(app.vm_as_ptr())`,
@@ -173,10 +181,12 @@ rust-market/
   `adb shell dumpsys audio | Select-String 'state:started'`.
 - Test audio file: `S:\Downloads\cache\opencode\test_ringtone.wav` (75 s, 8 kHz tones), also on emulator
   `/sdcard/Download/test_ringtone.wav` (picked via DocumentsUI → `custom_ringtone.wav`, durationMs 75000).
-- Current emulator persisted state (2027-01-02 after 0.2.0 tests): watchlist default minus BTCUSD
-  (XAUUSD, USTEC, USOIL, EURUSD, GBPUSD), chart_style Area, default ringtone settings, alerts:
+- Current emulator persisted state (2027-01-02 after 0.2.1 tests): watchlist default minus BTCUSD
+  (XAUUSD, USTEC, USOIL, EURUSD, GBPUSD), chart_style Area, ringtone settings custom track with
+  `ring.wav` attached (`custom_ringtone.wav`, 15 s tone generated at
+  `%LOCALAPPDATA%\Temp\opencode-adb\ring.wav`, pushed to `/sdcard/Download/ring.wav`), alerts:
   BTCUSD Above 1.00 and BTCUSD Below 47173.33 (both triggered; kept after removing BTCUSD from
-  watchlist). Installed package is the release-signed 0.2.0 APK (versionCode 6).
+  watchlist). Installed package is the release-signed 0.2.1 APK (versionCode 7).
   Triggered-alert state lives in Java SharedPreferences `KEY_TRIGGERED` (`SYMBOL|Above|price`) in
   the `:monitor` process so a triggered alert does not retrigger until price crosses back; use new
   values to test.
@@ -221,6 +231,39 @@ rust-market/
   minSdk=32 (device-optimized, expected).
 - No `FATAL EXCEPTION` / `Fatal signal` / `ANR in` / native linker errors in logcat.
 - Screenshots: `S:\Downloads\cache\opencode\p36_*.png`.
+
+### Verified on Emulator API 36 / 16 KB pages (0.2.1 — DND alarm stream)
+
+- Root cause reproduced on 0.2.0: under DND Priority (`cmd notification set_dnd priority`,
+  `mInterruptionFilter=2`, policy allows ALARMS), preview playback showed
+  `usage=USAGE_NOTIFICATION_RINGTONE ... mutedState:opPlayAudio`; with DND off the same player
+  showed `mutedState:none`.
+- `AlertService.ringtoneAttributes()` changed to `USAGE_ALARM` +
+  `CONTENT_TYPE_SONIFICATION`; version bumped to 0.2.1 (versionCode 7).
+- Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
+  BUILD SUCCESSFUL; `dist\rust-market-0.2.1.apk` (12,494,631 bytes, sha256
+  `94651AD1CFCCC59D67471EFE09BB713865F009A71035B32040B83EC213D4EBDE`),
+  `dist\rust-market-0.2.1.aab` (5,560,499 bytes, sha256
+  `0123997207B7C931B00B6FF9CE8FDE1B6BFC2BD23533AC71DDAEADAA3CBACD4E`). `bundletool validate`
+  passed; `apksigner verify` cert SHA-256 `2d672b460f84afc01d5b851136d4139afd960f0c23ff4042c78bae72ff203b6d`.
+- Desktop: `cargo test --lib` 3 tests pass; `cargo build --release` -> 6,008,320 bytes;
+  `dist\rust-market-0.2.1-windows-x64.exe` sha256
+  `DECFA6E1D26E5B90964EC5639AD2319200BD603B4ACAF7BBED54F6172755DEA8`; launched on Windows
+  (window `RustMarket`, responding, ~64.7 MB working set) then closed.
+- Installed 0.2.1 APK over 0.2.0 (`versionCode=7`, `versionName=0.2.1`, `targetSdk=36`), granted
+  POST_NOTIFICATIONS, USE_FULL_SCREEN_INTENT appop, battery whitelist. DND Priority enabled.
+  - Default ringtone preview: log `Ringtone: default`; `dumpsys audio` showed `MediaPlayer ...
+    state:started`, `usage=USAGE_ALARM content=CONTENT_TYPE_SONIFICATION ... mutedState:none`.
+  - Custom track: pushed generated 15 s 440 Hz WAV to `/sdcard/Download/ring.wav`, picked through
+    DocumentsUI in Settings; UI showed `ring.wav · Length 00:15`. Preview under DND Priority logged
+    `Ringtone: custom custom_ringtone.wav start=0ms track=15000ms`; `dumpsys audio` showed
+    `usage=USAGE_ALARM ... mutedState:none` (`sampleRate=8000`). After 16 s the player was still
+    `state:started` (looping past 15 s); tapping Stop ended playback. DND off preview also showed
+    `usage=USAGE_ALARM ... mutedState:none`. Crash buffer empty (`FATAL`/`Fatal signal` none).
+  - DND was restored to off after testing. `cmd notification set_dnd` with no argument errors
+    ("Argument expected"); use `off`/`priority`.
+- Limit: alarm volume must be nonzero and DND must allow alarms; Total Silence blocks alarms.
+  Under DND the visual full-screen/heads-up presentation can still be suppressed by system policy.
 
 ### Verified on Emulator API 36 / 16 KB pages (0.2.0 — confirmation dialog + anti-crash)
 
@@ -324,7 +367,7 @@ rust-market/
 - Publish on Google Play: requires user Play Console account ($25 + identity verification), public
   contact email, FGS declaration video link (short screen recording: create alert → background →
   alert fires), and for new personal accounts 12 testers opted in for 14 days before production.
-  After production access, upload `dist\rust-market-0.1.4.aab`.
+  After production access, upload `dist\rust-market-0.2.1.aab`.
 - Patch/fork winit Android event loop + CPUI `APP` handling so activity recreation/finish is safe.
 - Desktop runtime UI verification (file dialog import + log output; preview is Android-only).
 - Optional: expand ringtone start options (currently 00:00–15:55), larger catalogue windows.

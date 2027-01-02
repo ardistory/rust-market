@@ -313,8 +313,12 @@ public class AlertService extends Service {
     }
 
     private static AudioAttributes ringtoneAttributes() {
+        // Price alerts are alarm-class interruptions: USAGE_ALARM routes playback through
+        // STREAM_ALARM and keeps the ringtone audible in Do Not Disturb when the DND policy allows
+        // alarms (Android's default Priority / "Alarms only" behaviour). Notification/ring usages
+        // are muted by DND even when the alarm stream is allowed.
         return new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
     }

@@ -18,22 +18,24 @@ Quotes and charts come from the public [biquote.io](https://biquote.io) API — 
 
 Get the latest APK from [**Releases**](https://github.com/ardistory/rust-market/releases/latest):
 
-- `rust-market-0.2.0.apk` - signed release build, version 0.2.0 (versionCode 6)
-- `rust-market-0.2.0-windows-x64.exe` - desktop release build for Windows (x64)
+- `rust-market-0.2.1.apk` - signed release build, version 0.2.1 (versionCode 7)
+- `rust-market-0.2.1-windows-x64.exe` - desktop release build for Windows (x64)
 - Android APK includes `arm64-v8a` and `x86_64` native libraries
 - Minimum Android 8.0 (API 26), target Android 16 (API 36), 16 KB page size compatible
 - Package: `dev.rustmarket`
 
-Install the APK on a device (`adb install rust-market-0.2.0.apk` or copy it to the phone and open
+Install the APK on a device (`adb install rust-market-0.2.1.apk` or copy it to the phone and open
 it). The APK is signed with a self-generated release key, so allow installation from unknown
 sources if Android asks. Run the desktop executable directly on Windows 10/11 x64 (no installer).
 The repo itself does not contain binaries; they are attached to Releases.
 
 ## Google Play
 
-Version 0.2.0 is the current Play-target build: target SDK 36, 16 KB native page alignment,
+Version 0.2.1 is the current Play-target build: target SDK 36, 16 KB native page alignment,
 predictive back, background monitor isolated in its own process, hardened against crashes and
-corrupt state, and the store graphics and privacy policy in this repository. See
+corrupt state, and alert audio routed to the Android alarm stream so alerts stay audible in
+Do Not Disturb when alarms are allowed. The store graphics and privacy policy live in this
+repository. See
 [`store/listing.md`](store/listing.md) for the listing text, declaration answers and Play Console
 checklist. Publishing on Google Play requires the account owner's Play Console account.
 
@@ -65,7 +67,8 @@ checklist. Publishing on Google Play requires the account owner's Play Console a
   - posts a notification with a **Stop sound** action,
   - wakes the screen and shows a **full-screen alert** over the lock screen (`OPEN RUST MARKET` /
     `DISMISS`),
-  - vibrates and plays the alert ringtone,
+  - vibrates and plays the alert ringtone on the Android alarm stream (audible in Do Not Disturb
+    when the DND policy allows alarms),
   - keeps running in a dedicated `:monitor` process: swiping the app away from Recents or
     closing the UI does not stop the foreground monitor or remove its status notification,
   - is restored after reboot (`BootReceiver`, also in `:monitor`) and restarts with `START_STICKY`.
@@ -91,6 +94,16 @@ Open **Settings** (sliders icon in the header) to configure:
 - If no file is attached, custom sound is disabled, or playback fails, the app falls back to the
   system default ringtone.
 
+### Do Not Disturb & alarm audio (0.2.1)
+
+- All alert and preview playback uses Android's alarm usage (`USAGE_ALARM` / `STREAM_ALARM`) for
+  both the system default ringtone and a custom track. In Do Not Disturb this keeps the sound
+  playing when the DND policy allows alarms (Priority / "Alarms only"), instead of being muted as a
+  notification or ringtone stream.
+- Alarm volume must be above zero, and the DND policy must allow alarms. Total Silence blocks
+  alarm audio as well. DND can still suppress the full-screen and heads-up alert UI; 0.2.1 changes
+  the audio routing only.
+
 ### Other
 
 - Light/dark theme toggle, manual refresh, local persistence of watchlist, alerts, chart style and
@@ -100,7 +113,7 @@ Open **Settings** (sliders icon in the header) to configure:
 - Desktop build shares the UI and uses a native file dialog to attach a ringtone file; audio
   preview/playback is implemented on Android only.
 
-### Anti-crash hardening (0.2.0)
+### Anti-crash hardening (0.2.0+)
 
 - Every shared state lock recovers from a poisoned mutex instead of panicking, and the CPUI
   `ui`/`update` passes plus background detail/catalogue/quote workers run under `catch_unwind`;
@@ -229,7 +242,7 @@ cargo build --release
 ./target/release/rust-market        # rust-market.exe on Windows
 ```
 
-The 0.2.0 desktop build is published as `rust-market-0.2.0-windows-x64.exe` on the Releases page.
+The 0.2.1 desktop build is published as `rust-market-0.2.1-windows-x64.exe` on the Releases page.
 It uses `%APPDATA%\rust-market\` for config, symbol cache and ringtone files; no installer is
 required.
 
@@ -272,6 +285,9 @@ required.
   settings; if it is declined or later revoked, alerts fall back to a heads-up notification with
   sound, vibration and a Stop sound action. Some device vendors may also require excluding the app
   from battery optimization for reliable background alerts.
+- **Do Not Disturb**: alert audio is routed to the alarm stream and is only audible while the DND
+  policy allows alarms and alarm volume is nonzero; Total Silence blocks alarm audio. DND may also
+  suppress the full-screen and heads-up alert UI.
 - **Custom symbols**: symbols not in the catalogue can be added manually, but prices and charts
   only appear if biquote accepts and returns data for that code.
 - **Catalogue coverage**: the Add pair catalogue lists instruments quoted within the last 7 days;

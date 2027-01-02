@@ -168,7 +168,7 @@ public final class RingtoneBridge {
             }
             Log.i(TAG, "Attached ringtone " + name + " -> " + target.getName()
                     + " (" + bytes + " bytes, " + durationMs + " ms)");
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "Could not import audio: " + e.getMessage(), e);
             if (temp != null && temp.exists()) temp.delete();
         }

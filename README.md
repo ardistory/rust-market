@@ -18,20 +18,22 @@ Quotes and charts come from the public [biquote.io](https://biquote.io) API — 
 
 Get the latest APK from [**Releases**](https://github.com/ardistory/rust-market/releases/latest):
 
-- `rust-market-0.1.4.apk` - signed release build, version 0.1.4 (versionCode 5)
-- Includes `arm64-v8a` and `x86_64` native libraries
+- `rust-market-0.2.0.apk` - signed release build, version 0.2.0 (versionCode 6)
+- `rust-market-0.2.0-windows-x64.exe` - desktop release build for Windows (x64)
+- Android APK includes `arm64-v8a` and `x86_64` native libraries
 - Minimum Android 8.0 (API 26), target Android 16 (API 36), 16 KB page size compatible
 - Package: `dev.rustmarket`
 
-Install it on a device (`adb install rust-market-0.1.4.apk` or copy it to the phone and open it).
-The APK is signed with a self-generated release key, so allow installation from unknown sources if
-Android asks. The repo itself does not contain APKs; binaries are attached to Releases.
+Install the APK on a device (`adb install rust-market-0.2.0.apk` or copy it to the phone and open
+it). The APK is signed with a self-generated release key, so allow installation from unknown
+sources if Android asks. Run the desktop executable directly on Windows 10/11 x64 (no installer).
+The repo itself does not contain binaries; they are attached to Releases.
 
 ## Google Play
 
-Version 0.1.4 is the Play-target build: target SDK 36, 16 KB native page alignment, predictive
-back, background monitor isolated in its own process, and the store graphics and privacy policy
-in this repository. See
+Version 0.2.0 is the current Play-target build: target SDK 36, 16 KB native page alignment,
+predictive back, background monitor isolated in its own process, hardened against crashes and
+corrupt state, and the store graphics and privacy policy in this repository. See
 [`store/listing.md`](store/listing.md) for the listing text, declaration answers and Play Console
 checklist. Publishing on Google Play requires the account owner's Play Console account.
 
@@ -45,7 +47,9 @@ checklist. Publishing on Google Play requires the account owner's Play Console a
 - **Add pair** drawer with live search over the biquote symbol catalogue (instruments quoted in the
   last 7 days, 692 symbols at the time of writing), or type any code (`[A-Z0-9.]`, 2–16 characters)
   to add a custom symbol. An explicitly empty watchlist is kept empty.
-- Remove a pair with the **×** button on its card.
+- Remove a pair with the **×** button on its card. A confirmation dialog (**Remove pair?** —
+  Cancel / Remove) appears before the pair is deleted; existing price alerts for that pair are
+  kept.
 - Live price, bid/ask, daily change, market state (`LIVE` / `CLOSED`), and a 1H sparkline on every
   card. Quotes refresh every 15 seconds; sparkline history refreshes every 5 minutes.
 
@@ -95,6 +99,21 @@ Open **Settings** (sliders icon in the header) to configure:
   the launcher while the alert monitor keeps running in the background.
 - Desktop build shares the UI and uses a native file dialog to attach a ringtone file; audio
   preview/playback is implemented on Android only.
+
+### Anti-crash hardening (0.2.0)
+
+- Every shared state lock recovers from a poisoned mutex instead of panicking, and the CPUI
+  `ui`/`update` passes plus background detail/catalogue/quote workers run under `catch_unwind`;
+  a failed worker clears its loading flag and reports an inline error.
+- Config, symbol cache and ringtone metadata are written with a temp-file + rename so a kill or
+  crash mid-save cannot truncate the previous good file. Config load sanitizes the watchlist and
+  alerts (drops malformed/non-finite entries, caps counts, clamps decimals).
+- Quote/chart parsing filters non-finite candles, bounds bars/symbols, and the chart formatter
+  clamps decimals and rejects non-finite pointer values.
+- Android: `AlertService` guards foreground start, channel setup, notification updates, status
+  prefs, alert parsing and the monitor loop (`Throwable` catch with retry); bounded config file
+  reads. `MainActivity`, `BootReceiver`, `AlertActivity` and `RingtoneBridge` guard service
+  starts, permission prompts, picker results, and full-screen alert rendering.
 
 ## How it works
 
@@ -209,6 +228,10 @@ unsigned. The Gradle build invokes `cargo metadata` and `cargo ndk`, so Cargo mu
 cargo build --release
 ./target/release/rust-market        # rust-market.exe on Windows
 ```
+
+The 0.2.0 desktop build is published as `rust-market-0.2.0-windows-x64.exe` on the Releases page.
+It uses `%APPDATA%\rust-market\` for config, symbol cache and ringtone files; no installer is
+required.
 
 ## Project layout
 

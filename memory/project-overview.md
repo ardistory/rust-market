@@ -15,14 +15,15 @@ Telegram integration is **not** implemented (only listed as an old "next step").
 
 ## Current Version & Deliverables
 
-- Version 0.1.4 (versionCode 5) = Play-target build with background monitor isolated in `:monitor`:
+- Version 0.2.0 (versionCode 6) = pair-removal confirmation dialog + anti-crash hardening
+  (Rust UI/workers/locks/config writes + Android Java service/activity guards) + desktop release.
   targetSdk 36, compileSdk 36, minSdk 26, 16 KB page-size aligned. Local outputs:
-  `dist\rust-market-0.1.4.apk` (12,429,287 bytes) and signed `dist\rust-market-0.1.4.aab`
-  (5,538,443 bytes), both arm64-v8a + x86_64. AAB validated with bundletool 1.18.3. Earlier builds:
-  0.1.0, 0.1.1, 0.1.2, 0.1.3 (versionCode 4, Play-target baseline).
+  `dist\rust-market-0.2.0.apk`, `dist\rust-market-0.2.0.aab` (arm64-v8a + x86_64) and
+  `dist\rust-market-0.2.0-windows-x64.exe`. Earlier builds: 0.1.0, 0.1.1, 0.1.2, 0.1.3
+  (versionCode 4, Play-target baseline), 0.1.4 (versionCode 5, `:monitor` isolation).
 - GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`), releases
-  `v0.1.2`, `v0.1.3` and `v0.1.4` (asset `rust-market-0.1.4.apk`). APKs/AABs are gitignored and
-  published only as Release assets. Auth for pushes/API: token from
+  `v0.1.2`, `v0.1.3`, `v0.1.4` and `v0.2.0` (Android APK + Windows x64 exe). APKs/AABs/exes are
+  gitignored and published only as Release assets. Auth for pushes/API: token from
   `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed ephemerally via
   `GIT_CONFIG_*` env vars (never stored in remote/config).
 - Play Store preparation: listing text + Console checklist in `store/listing.md`; icon
@@ -31,11 +32,13 @@ Telegram integration is **not** implemented (only listed as an old "next step").
   <https://ardistory.github.io/rust-market/> and
   <https://ardistory.github.io/rust-market/privacy.html>. **Not yet published on Play**; user must
   own/verify Play Console account, supply public contact email, record FGS declaration video,
-  upload `rust-market-0.1.4.aab`.
+  upload `rust-market-0.2.0.aab`.
 - Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
   (signs with `android/keystore.properties` if present). `cpui.abis` in `android/gradle.properties`
-  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.1.4.{apk,aab}`.
-- Desktop build: `cargo build --release` (builds, but desktop runtime has not been UI-tested on this machine).
+  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.2.0.{apk,aab}`.
+- Desktop build: `cargo build --release` → `target\release\rust-market.exe`; copies to
+  `dist\rust-market-0.2.0-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
+  window `RustMarket` responding); full desktop UI interaction limited.
 
 ## Features Implemented in 0.1.2
 
@@ -170,9 +173,10 @@ rust-market/
   `adb shell dumpsys audio | Select-String 'state:started'`.
 - Test audio file: `S:\Downloads\cache\opencode\test_ringtone.wav` (75 s, 8 kHz tones), also on emulator
   `/sdcard/Download/test_ringtone.wav` (picked via DocumentsUI → `custom_ringtone.wav`, durationMs 75000).
-- Current emulator persisted state (2027-01-02 after 0.1.4 tests, fresh data): default 6-pair
-  watchlist, chart_style Area, default ringtone settings, alerts: BTCUSD Above 1.00 and BTCUSD
-  Below 47173.33 (both triggered). Installed package is the release-signed 0.1.4 APK.
+- Current emulator persisted state (2027-01-02 after 0.2.0 tests): watchlist default minus BTCUSD
+  (XAUUSD, USTEC, USOIL, EURUSD, GBPUSD), chart_style Area, default ringtone settings, alerts:
+  BTCUSD Above 1.00 and BTCUSD Below 47173.33 (both triggered; kept after removing BTCUSD from
+  watchlist). Installed package is the release-signed 0.2.0 APK (versionCode 6).
   Triggered-alert state lives in Java SharedPreferences `KEY_TRIGGERED` (`SYMBOL|Above|price`) in
   the `:monitor` process so a triggered alert does not retrigger until price crosses back; use new
   values to test.
@@ -218,10 +222,38 @@ rust-market/
 - No `FATAL EXCEPTION` / `Fatal signal` / `ANR in` / native linker errors in logcat.
 - Screenshots: `S:\Downloads\cache\opencode\p36_*.png`.
 
+### Verified on Emulator API 36 / 16 KB pages (0.2.0 — confirmation dialog + anti-crash)
+
+- Rust: `cargo test --lib` passes 3 tests (atomic replace, alert sanitize/cap, watchlist
+  sanitize/cap). `cargo build --release` builds `target\release\rust-market.exe` (6,008,320 bytes;
+  imports only system DLLs); `dist\rust-market-0.2.0-windows-x64.exe` sha256
+  `DB9AEB8113E45D0DDA070C7DCEF9AECC549295048B3DD9B2A436FA132D56A395`.
+- Desktop smoke: launched 0.2.0 exe on Windows, window `RustMarket` responsive, ~65 MB working set,
+  fetched symbols; with malformed `config.json` and malformed `symbols.json` the app still launched
+  responsive and rewrote a fresh symbols cache with no `.tmp` leftovers (original files restored).
+- Android: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain` BUILD
+  SUCCESSFUL; outputs copied to `dist\rust-market-0.2.0.apk` (12,494,631 bytes, sha256
+  `F6F3D85004D2DB89A1C632B431DBE95CA875F7ACB8BE7A3D280DF044FCB18917`) and
+  `dist\rust-market-0.2.0.aab` (5,560,474 bytes, sha256
+  `8D2F6025FE5F0B8979F877548BFF442DF092DFFD6894BF36B54669C8CBEF322F`). `bundletool validate`
+  passes; `Config` has `PAGE_ALIGNMENT_16K` and `lib/arm64-v8a` + `lib/x86_64`. `apksigner verify`
+  shows upload certificate DN and SHA-256 matching the Play listing.
+- Installed `dist\rust-market-0.2.0.apk` over 0.1.4 (`versionCode=6`, `versionName=0.2.0`,
+  targetSdk 36); started UI and foreground `:monitor`; default watchlist BTCUSD/XAUUSD/USTEC/... and
+  2 alerts loaded.
+- Pair-remove dialog: tapping card X opened CPUI alert dialog `Remove pair?` with description
+  `Remove BTCUSD · Bitcoin from your watchlist? Existing price alerts for this pair are kept.` and
+  Cancel / Remove buttons. Cancel kept BTCUSD. Tapping X then Remove deleted BTCUSD, toast
+  `BTCUSD removed from watchlist`, Alerts tab still showed 2. Pressing Back closed the UI process,
+  `:monitor` stayed foreground (notification 1001); relaunching showed BTCUSD still gone (persisted)
+  and Alerts still 2. No FATAL / ANR / native linker errors in logcat.
+- Screenshots: `%LOCALAPPDATA%\Temp\opencode-adb\v02_market.png`, `v02_dialog.png`,
+  `v02_cancel.png`, `v02_removed.png`, `v02_persist.png`.
+
 ### Verified on Emulator API 36 / 16 KB pages (0.1.4 — swipe/background fix)
 
 - Install: uninstalled AAB-generated 0.1.3 build, installed `dist\rust-market-0.1.4.apk` (release
-  signed, versionCode 5, versionName 0.1.4); `ps -A` shows two processes: `dev.rustmarket` (UI) and
+  signed, versionCode 5/0.1.4); `ps -A` shows two processes: `dev.rustmarket` (UI) and
   `dev.rustmarket:monitor` (service). Foreground `AlertService` in `:monitor`, notification id 1001,
   types=0x40000000.
 - Swipe away from Recents: opened app -> Recents (KEYCODE_APP_SWITCH 187) -> swiped card up.

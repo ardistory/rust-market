@@ -66,6 +66,7 @@ public class AlertService extends Service {
     private static final String KEY_TRIGGERED = "triggered";
     private static final long POLL_WITH_ALERTS_MS = 15_000L;
     private static final long POLL_IDLE_MS = 5_000L;
+    private static final int MAX_CONFIG_CHARS = 2 * 1024 * 1024;
 
     private static final Map<String, Integer> DECIMALS = new HashMap<>();
     static {
@@ -111,7 +112,11 @@ public class AlertService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        createChannels();
+        try {
+            createChannels();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not create notification channels: " + e.getMessage());
+        }
     }
 
     @Override
@@ -126,8 +131,8 @@ public class AlertService extends Service {
             }
             return START_STICKY;
         }
-        Notification status = buildStatusNotification(statusText);
         try {
+            Notification status = buildStatusNotification(statusText);
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIF_STATUS, status, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             } else {
@@ -141,14 +146,28 @@ public class AlertService extends Service {
         }
         running = true;
         if (worker == null || !worker.isAlive()) {
-            worker = new Thread(this::runLoop, "RustMarketAlertMonitor");
-            worker.setDaemon(true);
-            worker.start();
+            try {
+                worker = new Thread(() -> {
+                    try {
+                        runLoop();
+                    } catch (Throwable t) {
+                        Log.e(TAG, "Monitor thread stopped unexpectedly", t);
+                    }
+                }, "RustMarketAlertMonitor");
+                worker.setDaemon(true);
+                worker.start();
+            } catch (Throwable t) {
+                Log.e(TAG, "Could not start monitor thread", t);
+            }
         }
         if (intent != null && ACTION_PREVIEW.equals(intent.getAction())) {
-            RingtoneConfig cfg = loadRingtoneConfig();
-            Log.i(TAG, "Preview requested");
-            startRinging(cfg);
+            try {
+                RingtoneConfig cfg = loadRingtoneConfig();
+                Log.i(TAG, "Preview requested");
+                startRinging(cfg);
+            } catch (Throwable t) {
+                Log.w(TAG, "Preview failed: " + t.getMessage());
+            }
         }
         return START_STICKY;
     }
@@ -190,6 +209,7 @@ public class AlertService extends Service {
     private void createChannels() {
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm == null) return;
+        try {
 
         NotificationChannel status = new NotificationChannel(
                 CHANNEL_STATUS, "Rust Market status", NotificationManager.IMPORTANCE_LOW);
@@ -206,6 +226,9 @@ public class AlertService extends Service {
         alert.setSound(null, null);
         alert.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(alert);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Notification channel setup failed: " + e.getMessage());
+        }
     }
 
     static void stopRinging() {
@@ -280,6 +303,9 @@ public class AlertService extends Service {
             StringBuilder text = new StringBuilder();
             String line;
             while ((line = reader.readLine()) != null) {
+                if (text.length() + line.length() > MAX_CONFIG_CHARS) {
+                    throw new IllegalStateException("Config file is too large");
+                }
                 text.append(line).append('\n');
             }
             return text.toString();
@@ -430,6 +456,8 @@ public class AlertService extends Service {
                 nm.notify(NOTIF_STATUS, buildStatusNotification(text));
             } catch (RuntimeException e) {
                 Log.w(TAG, "Status notification update failed: " + e.getMessage());
+            } catch (Throwable t) {
+                Log.w(TAG, "Status notification update failed: " + t.getMessage());
             }
         }
     }
@@ -437,15 +465,8 @@ public class AlertService extends Service {
     private List<Alert> loadAlerts() {
         File file = new File(getFilesDir(), "rust-market/config.json");
         if (!file.exists()) return Collections.emptyList();
-        try (FileInputStream in = new FileInputStream(file);
-                BufferedReader reader = new BufferedReader(
-                        new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            StringBuilder text = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                text.append(line);
-            }
-            JSONObject root = new JSONObject(text.toString());
+        try {
+            JSONObject root = new JSONObject(readText(file));
             JSONArray array = root.optJSONArray("alerts");
             if (array == null) return Collections.emptyList();
             List<Alert> alerts = new ArrayList<>();
@@ -463,15 +484,22 @@ public class AlertService extends Service {
                 alerts.add(new Alert(symbol, price, condition, dec));
             }
             return alerts;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "Could not read alerts", e);
             return Collections.emptyList();
         }
     }
 
     private void runLoop() {
-        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        Set<String> triggered = new HashSet<>(prefs.getStringSet(KEY_TRIGGERED, new HashSet<>()));
+        SharedPreferences prefs = null;
+        Set<String> triggered = new HashSet<>();
+        try {
+            prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            Set<String> stored = prefs.getStringSet(KEY_TRIGGERED, null);
+            if (stored != null) triggered.addAll(stored);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not load triggered alerts: " + e.getMessage());
+        }
 
         while (running) {
             long sleepMs = POLL_IDLE_MS;
@@ -482,7 +510,7 @@ public class AlertService extends Service {
                 if (alerts.isEmpty()) {
                     if (!triggered.isEmpty()) {
                         triggered.clear();
-                        prefs.edit().remove(KEY_TRIGGERED).apply();
+                        if (prefs != null) prefs.edit().remove(KEY_TRIGGERED).apply();
                     }
                     updateStatus("Active · no alerts set · " + time);
                     sleepMs = POLL_IDLE_MS;
@@ -508,8 +536,8 @@ public class AlertService extends Service {
                                     changed = true;
                                     try {
                                         trigger(alert, price);
-                                    } catch (RuntimeException e) {
-                                        Log.e(TAG, "Alert trigger failed: " + e.getMessage(), e);
+                                    } catch (Throwable t) {
+                                        Log.e(TAG, "Alert trigger failed: " + t.getMessage(), t);
                                     }
                                 }
                             } else if (triggered.remove(key)) {
@@ -517,7 +545,7 @@ public class AlertService extends Service {
                             }
                         }
                         if (triggered.retainAll(currentKeys)) changed = true;
-                        if (changed) {
+                        if (changed && prefs != null) {
                             prefs.edit().putStringSet(KEY_TRIGGERED, new HashSet<>(triggered)).apply();
                         }
 
@@ -533,7 +561,7 @@ public class AlertService extends Service {
                         sleepMs = POLL_WITH_ALERTS_MS;
                     }
                 }
-            } catch (RuntimeException e) {
+            } catch (Throwable e) {
                 // Keep the monitor alive across transient parsing, storage or platform errors.
                 Log.e(TAG, "Monitor iteration failed; retrying: " + e.getMessage(), e);
                 sleepMs = POLL_IDLE_MS;
@@ -696,7 +724,7 @@ public class AlertService extends Service {
                                 | PowerManager.ON_AFTER_RELEASE,
                         "rustmarket:alert");
                 wakeLock.acquire(10_000L);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Log.w(TAG, "Wake failed: " + e.getMessage());
             }
         }, "RustMarketWake");

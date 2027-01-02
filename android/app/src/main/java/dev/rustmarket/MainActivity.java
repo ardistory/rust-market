@@ -10,12 +10,14 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.util.Log;
 
 /**
  * Hosts the CPUI NativeActivity UI, keeps the alert foreground service running and asks for the
  * permissions the background monitor needs (notifications, battery exemption, full-screen intent).
  */
 public class MainActivity extends dev.cpui.CpuiActivity {
+    private static final String TAG = "RustMarketUI";
     private static final String PREFS = "rm_prefs";
     private boolean askedNotificationThisSession;
 
@@ -27,7 +29,12 @@ public class MainActivity extends dev.cpui.CpuiActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (RingtoneBridge.onActivityResult(this, requestCode, resultCode, data)) {
+        try {
+            if (RingtoneBridge.onActivityResult(this, requestCode, resultCode, data)) {
+                return;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Audio picker result failed", e);
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
@@ -54,10 +61,28 @@ public class MainActivity extends dev.cpui.CpuiActivity {
 
     private void startMonitor() {
         Intent service = new Intent(this, AlertService.class);
-        startForegroundService(service);
+        try {
+            startForegroundService(service);
+        } catch (RuntimeException e) {
+            // Background-start limits or a transient system error must not take down the UI.
+            Log.w(TAG, "Could not start foreground monitor: " + e.getMessage());
+            try {
+                startService(service);
+            } catch (RuntimeException ignored) {
+                // The monitor retries from AlertActivity/BootReceiver or the next resume.
+            }
+        }
     }
 
     private void askPermissionsOnce() {
+        try {
+            askPermissionsOnceInner();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Permission prompt skipped: " + e.getMessage());
+        }
+    }
+
+    private void askPermissionsOnceInner() {
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
 
         if (Build.VERSION.SDK_INT >= 33

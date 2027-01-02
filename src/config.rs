@@ -1,5 +1,6 @@
 //! Application configuration and settings
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -9,6 +10,32 @@ static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub const DEFAULT_WATCHLIST: [&str; 6] = ["BTCUSD", "XAUUSD", "USTEC", "USOIL", "EURUSD", "GBPUSD"];
 pub const MAX_WATCHLIST: usize = 20;
+pub const MAX_ALERTS: usize = 200;
+
+/// Writes `data` beside `path` and renames it over the destination so a crash or kill during
+/// save cannot leave a truncated config/cache file behind.
+pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("rust-market");
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+    }
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(error)
+        }
+    }
+}
 
 /// Sets the directory `rust-market/` lives in (Android's app data dir, or `%APPDATA%` on desktop).
 pub fn set_data_dir(dir: PathBuf) {
@@ -177,17 +204,16 @@ impl Config {
         };
         let mut config: Config = serde_json::from_str(&text).unwrap_or_default();
         config.watchlist = sanitize_watchlist(config.watchlist);
+        config.alerts = sanitize_alerts(config.alerts);
         config.ringtone.sanitize();
         config
     }
 
     pub fn save(&self) {
-        let path = config_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, text);
+            if let Err(error) = atomic_write(&config_path(), text.as_bytes()) {
+                eprintln!("rust-market: could not save config: {error}");
+            }
         }
     }
 
@@ -213,6 +239,27 @@ pub fn sanitize_watchlist(list: Vec<String>) -> Vec<String> {
             }
         }
         if out.len() >= MAX_WATCHLIST {
+            break;
+        }
+    }
+    out
+}
+
+/// Drops malformed alert entries from disk so corrupt or hand-edited configs cannot poison the
+/// alert loop or the chart formatter.
+pub fn sanitize_alerts(list: Vec<Alert>) -> Vec<Alert> {
+    let mut out = Vec::new();
+    for mut alert in list {
+        let Some(code) = normalize_symbol(&alert.symbol) else {
+            continue;
+        };
+        if !alert.price.is_finite() || alert.price < 0.0 {
+            continue;
+        }
+        alert.symbol = code;
+        alert.decimals = alert.decimals.map(|d| d.min(8));
+        out.push(alert);
+        if out.len() >= MAX_ALERTS {
             break;
         }
     }
@@ -256,9 +303,59 @@ pub fn import_ringtone(source: &Path) -> Option<RingtoneMeta> {
             }
         }
     }
-    std::fs::copy(source, &target).ok()?;
+    let bytes = std::fs::read(source).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    atomic_write(&target, &bytes).ok()?;
     let meta = RingtoneMeta { file: file_name, name, duration_ms: 0 };
     let text = serde_json::to_string(&meta).ok()?;
-    std::fs::write(ringtone_meta_path(), text).ok()?;
+    atomic_write(&ringtone_meta_path(), text.as_bytes()).ok()?;
     Some(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_replaces_existing_file() {
+        let dir = std::env::temp_dir().join(format!("rust-market-test-{}", std::process::id()));
+        let path = dir.join("config.json");
+        atomic_write(&path, b"first").expect("write first");
+        atomic_write(&path, b"second").expect("replace");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_alerts_drops_bad_values_and_caps_count() {
+        let mut alerts = vec![
+            Alert::new("btcusd", 1.5, Condition::Above),
+            Alert::new("BTCUSD", f64::NAN, Condition::Above),
+            Alert::new("...", 2.0, Condition::Below),
+        ];
+        for _ in 0..MAX_ALERTS + 10 {
+            alerts.push(Alert::new("ETHUSD", 3000.0, Condition::Below));
+        }
+        let clean = sanitize_alerts(alerts);
+        assert_eq!(clean.len(), MAX_ALERTS);
+        assert_eq!(clean[0].symbol, "BTCUSD");
+        assert!(clean.iter().all(|a| a.price.is_finite()));
+    }
+
+    #[test]
+    fn sanitize_watchlist_caps_and_normalizes() {
+        let mut list = vec![" ethusd ".to_string(); 30];
+        list.push("bad code!".to_string());
+        let clean = sanitize_watchlist(list);
+        assert_eq!(clean.len(), 1);
+        assert_eq!(clean[0], "ETHUSD");
+    }
 }

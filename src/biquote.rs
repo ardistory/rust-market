@@ -42,6 +42,8 @@ struct SymbolCache {
 }
 
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+const MAX_SYMBOLS: usize = 5000;
+const MAX_BARS: usize = 1000;
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -65,12 +67,11 @@ pub fn load_symbol_cache() -> Option<(Vec<SymbolMeta>, bool)> {
 
 fn save_symbol_cache(symbols: &[SymbolMeta]) {
     let path = crate::config::symbol_cache_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let cache = SymbolCache { fetched_at: unix_now(), symbols: symbols.to_vec() };
     if let Ok(text) = serde_json::to_string(&cache) {
-        let _ = std::fs::write(path, text);
+        if let Err(error) = crate::config::atomic_write(&path, text.as_bytes()) {
+            eprintln!("rust-market: could not save symbol cache: {error}");
+        }
     }
 }
 
@@ -192,8 +193,19 @@ impl BiquoteClient {
         if resp.status().is_success() {
             let result: OhlcResponse = resp.body_mut().read_json()?;
             let mut bars = result.bars;
-            // Bars arrive newest-first; reverse for charting oldest-first.
+            // Bars arrive newest-first; reverse for charting oldest-first, then drop non-finite
+            // candles and keep only the requested window.
             bars.reverse();
+            bars.retain(|b| {
+                b.open.is_finite()
+                    && b.high.is_finite()
+                    && b.low.is_finite()
+                    && b.close.is_finite()
+            });
+            let cap = limit.clamp(1, MAX_BARS);
+            if bars.len() > cap {
+                bars.drain(..bars.len() - cap);
+            }
             Ok(bars)
         } else {
             Err(format!("HTTP error {}", resp.status()).into())
@@ -220,8 +232,10 @@ impl BiquoteClient {
                 meta.description = meta.description.trim().to_string();
                 Some(meta)
             })
+            .take(MAX_SYMBOLS)
             .collect();
-        sort_catalogue(&mut symbols);
+        symbols.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.description.cmp(&b.description)));
+        symbols.dedup_by(|a, b| a.name == b.name);
         if !symbols.is_empty() {
             save_symbol_cache(&symbols);
         }

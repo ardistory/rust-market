@@ -7,6 +7,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.WindowManager;
@@ -16,6 +17,8 @@ import android.widget.TextView;
 
 /** Full-screen alert shown over the lock screen when a price alert triggers. */
 public class AlertActivity extends Activity {
+    private static final String TAG = "RustMarketAlert";
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -27,14 +30,24 @@ public class AlertActivity extends Activity {
                 | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
                 | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                 | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
-        render(getIntent());
+        renderSafely(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        render(intent);
+        renderSafely(intent);
+    }
+
+    private void renderSafely(Intent intent) {
+        try {
+            render(intent);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Could not render full-screen alert", e);
+            AlertService.requestStopRinging(this);
+            finish();
+        }
     }
 
     private void render(Intent intent) {

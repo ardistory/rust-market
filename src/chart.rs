@@ -20,7 +20,7 @@ const PLUS_RADIUS: f32 = 10.0;
 
 /// Formats `value` with a fixed number of decimals, e.g. `49091.50`.
 pub fn format_price(value: f64, decimals: usize) -> String {
-    format!("{:.*}", decimals, value)
+    format!("{:.*}", decimals.min(12), value)
 }
 
 /// A point selected on the detail chart: a candle and a price level.
@@ -168,6 +168,9 @@ pub fn hit_test(
     y: f32,
     style: ChartStyle,
 ) -> Option<Crosshair> {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
     let layout = Layout::new(w, h, bars, style)?;
     let plot = &layout.plot;
     let px = x.clamp(plot.x0, layout.plot_right);

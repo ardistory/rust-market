@@ -6,7 +6,8 @@ use cpui::{
 #[cfg(not(target_os = "android"))]
 use cpui::{FileDialog, FileDialogOutcome};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use crate::alert::Condition;
@@ -24,6 +25,20 @@ const DETAIL_BARS: usize = 96;
 const RINGTONE_POLL: Duration = Duration::from_millis(700);
 
 const AUDIO_FILTER: [&str; 9] = ["mp3", "m4a", "aac", "wav", "ogg", "opus", "flac", "mid", "midi"];
+
+static UI_PANIC_LOGGED: Once = Once::new();
+
+/// Keeps the app alive if a UI pass hits an unexpected panic; the next pass resumes from state.
+fn report_panic(scope: &str, payload: Box<dyn std::any::Any + Send>) {
+    UI_PANIC_LOGGED.call_once(|| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic");
+        eprintln!("rust-market: recovered from {scope} panic: {message}");
+    });
+}
 
 const DURATION_OPTIONS: [(u32, &str); 11] = [
     (5, "5 seconds"),
@@ -218,6 +233,7 @@ pub struct AppState {
     pair_query: String,
     pair_notice: Option<String>,
     detail_symbol: Option<String>,
+    pending_remove: Option<String>,
     detail_interval: Interval,
     crosshair: Option<chart::Crosshair>,
     add_symbol: usize,
@@ -265,6 +281,7 @@ impl Default for AppState {
             pair_query: String::new(),
             pair_notice: None,
             detail_symbol: None,
+            pending_remove: None,
             detail_interval: Interval::H1,
             crosshair: None,
             add_symbol: 0,
@@ -283,6 +300,20 @@ impl Default for AppState {
 
 impl App for AppState {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.ui_pass(ui))) {
+            report_panic("UI", payload);
+        }
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.update_pass(app))) {
+            report_panic("update", payload);
+        }
+    }
+}
+
+impl AppState {
+    fn ui_pass(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
 
         if !self.started {
@@ -290,7 +321,7 @@ impl App for AppState {
             self.config = Config::load();
             self.alerts = self.config.alerts.clone();
             if let Some((cached, stale)) = biquote::load_symbol_cache() {
-                let mut s = self.shared.lock().unwrap();
+                let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                 s.catalogue = cached;
                 s.catalogue_rev += 1;
                 s.catalogue_stale = stale;
@@ -330,12 +361,12 @@ impl App for AppState {
         }
 
         let (quotes, history, loading, error) = {
-            let s = self.shared.lock().unwrap();
+            let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             (s.quotes.clone(), s.history.clone(), s.loading, s.error.clone())
         };
 
         {
-            let s = self.shared.lock().unwrap();
+            let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             if s.catalogue_rev != self.catalogue_rev {
                 self.catalogue = s.catalogue.clone();
                 self.catalogue_rev = s.catalogue_rev;
@@ -353,6 +384,7 @@ impl App for AppState {
         self.add_alert_drawer(ui);
         self.add_pair_drawer(ui, &waker);
         self.settings_drawer(ui);
+        self.remove_pair_dialog(ui, &waker);
 
         if let Some(msg) = self.toast.take() {
             ui.toast(msg).success();
@@ -360,7 +392,7 @@ impl App for AppState {
 
         // Periodic refresh (every 15 seconds)
         let should_refresh = {
-            let s = self.shared.lock().unwrap();
+            let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             !s.loading && s.last_fetch.map_or(true, |t| t.elapsed() > QUOTE_REFRESH)
         };
         if should_refresh {
@@ -368,19 +400,17 @@ impl App for AppState {
         }
     }
 
-    fn update(&mut self, app: &mut AppControl<'_>) {
+    fn update_pass(&mut self, app: &mut AppControl<'_>) {
         let waker = app.waker();
         let should_refresh = {
-            let s = self.shared.lock().unwrap();
+            let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             !s.loading && s.last_fetch.map_or(true, |t| t.elapsed() > QUOTE_REFRESH)
         };
         if should_refresh {
             self.spawn_fetch(waker, false);
         }
     }
-}
 
-impl AppState {
     fn main_view(
         &mut self,
         ui: &mut Ui<'_>,
@@ -636,7 +666,8 @@ impl AppState {
             self.open_add_pair(ui, waker);
         }
         if let Some(code) = remove_code {
-            self.remove_from_watchlist(&code, waker, ui);
+            self.pending_remove = Some(code);
+            ui.open_dialog("remove-pair");
         }
         if let Some(code) = open_detail {
             self.open_detail(&code, Interval::H1, waker.clone(), ui);
@@ -755,7 +786,7 @@ impl AppState {
         ui.drawer("detail")
             .title(format!("{} · {}", view.code, view.name))
             .children(|ui| {
-                let detail = { self.shared.lock().unwrap().detail.clone() };
+                let detail = { self.shared.lock().unwrap_or_else(|e| e.into_inner()).detail.clone() };
                 let quote = quotes.get(&view.code);
 
                 // Price header
@@ -1477,7 +1508,7 @@ impl AppState {
         }
         self.config.save();
         {
-            let mut s = self.shared.lock().unwrap();
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             s.quotes.remove(code);
             s.history.remove(code);
             if s.detail.as_ref().is_some_and(|d| d.symbol == code) {
@@ -1493,6 +1524,29 @@ impl AppState {
             self.spawn_fetch(waker.clone(), false);
         }
         ui.request_repaint();
+    }
+
+    fn remove_pair_dialog(&mut self, ui: &mut Ui<'_>, waker: &Waker) {
+        let Some(code) = self.pending_remove.clone() else {
+            return;
+        };
+        let view = symbol_view(&code, &self.catalogue);
+        let confirmed = ui
+            .alert_dialog("remove-pair", "Remove pair?")
+            .description(format!(
+                "Remove {} · {} from your watchlist? Existing price alerts for this pair are kept.",
+                view.code, view.name
+            ))
+            .cancel("Cancel")
+            .confirm("Remove")
+            .danger()
+            .confirmed();
+        if confirmed {
+            self.pending_remove = None;
+            self.remove_from_watchlist(&code, waker, ui);
+        } else if ui.dialog_dismissed("remove-pair") || !ui.is_dialog_open("remove-pair") {
+            self.pending_remove = None;
+        }
     }
 
     fn open_detail(&mut self, code: &str, interval: Interval, waker: Waker, ui: &mut Ui<'_>) {
@@ -1552,7 +1606,7 @@ impl AppState {
     fn start_detail_fetch(&mut self, symbol: String, interval: Interval, waker: Waker) {
         let shared = self.shared.clone();
         {
-            let mut s = shared.lock().unwrap();
+            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
             // The 1H sparkline history doubles as an instant preview for the big chart.
             let seed = if interval == Interval::H1 {
                 s.history.get(&symbol).cloned().unwrap_or_default()
@@ -1568,10 +1622,10 @@ impl AppState {
             });
         }
         std::thread::spawn(move || {
-            let client = BiquoteClient::new(Vec::new());
-            let result = client.fetch_ohlc(&symbol, interval.api(), DETAIL_BARS);
-            {
-                let mut s = shared.lock().unwrap();
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let client = BiquoteClient::new(Vec::new());
+                let result = client.fetch_ohlc(&symbol, interval.api(), DETAIL_BARS);
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(d) = s.detail.as_mut() {
                     if d.symbol == symbol && d.interval == interval {
                         d.loading = false;
@@ -1586,6 +1640,15 @@ impl AppState {
                         }
                     }
                 }
+            }));
+            if outcome.is_err() {
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(d) = s.detail.as_mut() {
+                    if d.symbol == symbol && d.interval == interval {
+                        d.loading = false;
+                        d.error = Some("Failed to fetch chart: unexpected error".to_string());
+                    }
+                }
             }
             waker.wake();
         });
@@ -1594,7 +1657,7 @@ impl AppState {
     fn spawn_catalogue_refresh(&self, waker: Waker, force: bool) {
         let shared = self.shared.clone();
         {
-            let mut s = shared.lock().unwrap();
+            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
             if s.catalogue_loading {
                 return;
             }
@@ -1606,10 +1669,10 @@ impl AppState {
         }
         waker.wake();
         std::thread::spawn(move || {
-            let client = BiquoteClient::new(Vec::new());
-            let result = client.fetch_symbols();
-            {
-                let mut s = shared.lock().unwrap();
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let client = BiquoteClient::new(Vec::new());
+                let result = client.fetch_symbols();
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                 s.catalogue_loading = false;
                 match result {
                     Ok(symbols) if !symbols.is_empty() => {
@@ -1625,6 +1688,11 @@ impl AppState {
                         s.catalogue_error = Some(format!("Failed to load symbol catalogue: {e}"));
                     }
                 }
+            }));
+            if outcome.is_err() {
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.catalogue_loading = false;
+                s.catalogue_error = Some("Failed to load symbol catalogue: unexpected error".to_string());
             }
             waker.wake();
         });
@@ -1634,7 +1702,7 @@ impl AppState {
         let symbols = self.config.watchlist.clone();
         let shared = self.shared.clone();
         {
-            let mut s = shared.lock().unwrap();
+            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
             if s.loading {
                 s.refresh_queued = true;
                 return;
@@ -1643,79 +1711,83 @@ impl AppState {
             s.refresh_queued = false;
         }
         std::thread::spawn(move || {
-            if symbols.is_empty() {
-                let mut s = shared.lock().unwrap();
-                s.quotes.clear();
-                s.history.clear();
-                s.error = None;
-                s.loading = false;
-                s.last_fetch = Some(Instant::now());
-                drop(s);
-                waker.wake();
-                return;
-            }
-
-            let client = BiquoteClient::new(symbols.clone());
-
-            // Quotes first, so prices update without waiting for the charts.
-            match client.fetch_latest() {
-                Ok(q) => {
-                    let mut s = shared.lock().unwrap();
-                    s.quotes = q;
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                if symbols.is_empty() {
+                    let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    s.quotes.clear();
+                    s.history.clear();
                     s.error = None;
-                    s.last_fetch = Some(Instant::now());
-                    drop(s);
-                    waker.wake();
-                }
-                Err(e) => {
-                    let mut s = shared.lock().unwrap();
-                    s.error = Some(format!("Failed to fetch quotes: {e}"));
                     s.loading = false;
-                    s.refresh_queued = false;
                     s.last_fetch = Some(Instant::now());
-                    drop(s);
-                    waker.wake();
                     return;
                 }
-            }
 
-            // 1H candles per pair for the card sparklines, plus any newly added pairs.
-            let (history_due, history_symbols) = {
-                let s = shared.lock().unwrap();
-                let due = force_history || s.history_at.map_or(true, |t| t.elapsed() > HISTORY_REFRESH);
-                let list: Vec<String> = if due {
-                    symbols.clone()
-                } else {
-                    symbols.iter().filter(|sym| !s.history.contains_key(*sym)).cloned().collect()
+                let client = BiquoteClient::new(symbols.clone());
+
+                // Quotes first, so prices update without waiting for the charts.
+                match client.fetch_latest() {
+                    Ok(q) => {
+                        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        s.quotes = q;
+                        s.error = None;
+                        s.last_fetch = Some(Instant::now());
+                        drop(s);
+                        waker.wake();
+                    }
+                    Err(e) => {
+                        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        s.error = Some(format!("Failed to fetch quotes: {e}"));
+                        s.loading = false;
+                        s.refresh_queued = false;
+                        s.last_fetch = Some(Instant::now());
+                        return;
+                    }
+                }
+
+                // 1H candles per pair for the card sparklines, plus any newly added pairs.
+                let (history_due, history_symbols) = {
+                    let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let due = force_history || s.history_at.map_or(true, |t| t.elapsed() > HISTORY_REFRESH);
+                    let list: Vec<String> = if due {
+                        symbols.clone()
+                    } else {
+                        symbols.iter().filter(|sym| !s.history.contains_key(*sym)).cloned().collect()
+                    };
+                    (due, list)
                 };
-                (due, list)
-            };
-            if !history_symbols.is_empty() {
-                let mut fetched = HashMap::new();
-                for symbol in &history_symbols {
-                    if let Ok(bars) = client.fetch_ohlc(symbol, "1h", HISTORY_BARS) {
-                        fetched.insert(symbol.clone(), bars);
+                if !history_symbols.is_empty() {
+                    let mut fetched = HashMap::new();
+                    for symbol in &history_symbols {
+                        if let Ok(bars) = client.fetch_ohlc(symbol, "1h", HISTORY_BARS) {
+                            fetched.insert(symbol.clone(), bars);
+                        }
+                    }
+                    if !fetched.is_empty() {
+                        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        s.history.retain(|k, _| symbols.contains(k));
+                        s.history.extend(fetched);
+                        if history_due {
+                            s.history_at = Some(Instant::now());
+                        }
                     }
                 }
-                if !fetched.is_empty() {
-                    let mut s = shared.lock().unwrap();
-                    s.history.retain(|k, _| symbols.contains(k));
-                    s.history.extend(fetched);
-                    if history_due {
-                        s.history_at = Some(Instant::now());
-                    }
-                }
-            }
 
-            let mut s = shared.lock().unwrap();
-            s.quotes.retain(|k, _| symbols.contains(k));
-            s.loading = false;
-            let again = s.refresh_queued;
-            s.refresh_queued = false;
-            if again {
-                s.last_fetch = None;
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.quotes.retain(|k, _| symbols.contains(k));
+                s.loading = false;
+                let again = s.refresh_queued;
+                s.refresh_queued = false;
+                if again {
+                    s.last_fetch = None;
+                }
+            }));
+            if outcome.is_err() {
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.error = Some("Failed to fetch quotes: unexpected error".to_string());
+                s.loading = false;
+                s.refresh_queued = false;
+                s.last_fetch = Some(Instant::now());
             }
-            drop(s);
             waker.wake();
         });
     }

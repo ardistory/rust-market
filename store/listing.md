@@ -1,7 +1,7 @@
 # Google Play Store listing — Rust Market
 
-Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.1.4**
-(`dev.rustmarket`, versionCode 5). Nothing in this folder is uploaded automatically; the Play
+Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.2.0**
+(`dev.rustmarket`, versionCode 6). Nothing in this folder is uploaded automatically; the Play
 Console account, the AAB upload and the declarations are completed by the account owner.
 
 ## Build to upload
@@ -9,9 +9,9 @@ Console account, the AAB upload and the declarations are completed by the accoun
 | Item | Value |
 | --- | --- |
 | Package | `dev.rustmarket` |
-| Version | `0.1.4` (versionCode `5`) |
-| Bundle to upload | `dist/rust-market-0.1.4.aab` |
-| APK (GitHub / direct install only) | `dist/rust-market-0.1.4.apk` |
+| Version | `0.2.0` (versionCode `6`) |
+| Bundle to upload | `dist/rust-market-0.2.0.aab` |
+| APK (GitHub / direct install only) | `dist/rust-market-0.2.0.apk` |
 | Min SDK / target SDK | 26 / 36 (Android 16) |
 | Native ABIs | `arm64-v8a`, `x86_64` |
 | 16 KB page alignment | AAB `BundleConfig`: `PAGE_ALIGNMENT_16K`; ELF LOAD segments aligned to `0x4000` |
@@ -77,9 +77,9 @@ Short description:
 Full description: translate the English block above, keeping the same claims (no accounts, no
 ads, no tracking, biquote.io data source, not financial advice).
 
-### Release notes for 0.1.4 (max 500 characters)
+### Release notes for 0.2.0 (max 500 characters)
 
-> Background monitor now runs in its own process, so the foreground notification and price alerts keep running after swiping the app away from Recents. Improved service recovery against transient errors. Target Android 16, 16 KB page sizes, predictive back.
+> Removing a pair now asks for confirmation first. Crash hardening across the UI, background monitor, config and cache saves, and alerts. Desktop release updated too.
 
 ## Graphic assets
 
@@ -170,7 +170,7 @@ Upload the eight screenshots in the order above. All are real captures from the 
 2. **Create the app**: Play Console → Create app; app name `Rust Market: Price Alerts`,
    default language English (US), App, Free.
 3. **Upload the AAB**: Testing → Internal testing → Create new release → upload
-   `dist/rust-market-0.1.4.aab` → add release notes → save and roll out to internal testers.
+   `dist/rust-market-0.2.0.aab` → add release notes → save and roll out to internal testers.
    Add your own Google account as an internal tester, install from the Play link and smoke-test
    on a physical device. Remember to add the app to your testers list if you use a different
    account for Play.
@@ -182,13 +182,20 @@ Upload the eight screenshots in the order above. All are real captures from the 
    Collect feedback, fix issues, and upload a new AAB only when needed (versionCode must increase).
 7. **Apply for production access**: Play Console Home/Closed testing → Apply for production;
    complete the questions and submit. Wait for review (normally up to 7 days).
-8. **Production release**: Create a production release with `dist/rust-market-0.1.4.aab`, choose
+8. **Production release**: Create a production release with `dist/rust-market-0.2.0.aab`, choose
    countries, and roll out. A staged rollout (e.g. 20% → 50% → 100%) is optional.
 9. **After publishing**: keep the upload keystore safe for future releases; bump
    `versionCode`/`versionName` in `android/app/build.gradle.kts` for every new AAB.
 
-## Testing already done for 0.1.4 (Android 16 / API 36, 16 KB page-size emulator)
+## Testing already done (Android 16 / API 36, 16 KB page-size emulator)
 
+- 0.2.0 test: installed release-signed `dist/rust-market-0.2.0.apk` (versionCode 6) over 0.1.4.
+  Tapping a pair's X opened the **Remove pair?** confirmation dialog (Cancel / Remove); Cancel kept
+  the pair, Remove deleted it with a `removed from watchlist` toast and kept its price alerts. After
+  Back closed the UI process, the `:monitor` foreground service and notification stayed alive and
+  relaunching showed the removal persisted. No `FATAL EXCEPTION`, `Fatal signal`, `ANR in` or
+  native linker errors. Desktop 0.2.0 exe launched responsive and survived malformed config/cache
+  files (rewrote a fresh cache; unit tests cover atomic writes and config sanitizing).
 - 0.1.4 regression test: installed release-signed `dist/rust-market-0.1.4.apk`; app runs as two
   processes (`dev.rustmarket` UI + `dev.rustmarket:monitor` foreground service). Swiping the app
   from Recents killed only the UI process; the `:monitor` process and foreground notification

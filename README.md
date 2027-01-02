@@ -18,28 +18,51 @@ Quotes and charts come from the public [biquote.io](https://biquote.io) API — 
 
 Get the latest APK from [**Releases**](https://github.com/ardistory/rust-market/releases/latest):
 
-- `rust-market-0.4.0.apk` - signed release build, version 0.4.0 (versionCode 9)
-- `rust-market-0.4.0.aab` - Android App Bundle for Google Play
-- `rust-market-0.4.0-windows-x64.exe` - desktop release build for Windows (x64)
+- `rust-market-0.4.1.apk` - signed release build, version 0.4.1 (versionCode 10)
+- `rust-market-0.4.1.aab` - Android App Bundle for Google Play
+- `rust-market-0.4.1-windows-x64.exe` - desktop release build for Windows (x64)
+- `rust-market-0.4.1-fgs-declaration.mp4` - screen recording for the Play foreground-service declaration (set an alert, screen off, full-screen alert)
 - Android APK includes `arm64-v8a` and `x86_64` native libraries
 - Minimum Android 8.0 (API 26), target Android 16 (API 36), 16 KB page size compatible
 - Package: `dev.rustmarket`
 
-Install the APK on a device (`adb install rust-market-0.4.0.apk` or copy it to the phone and open
+Install the APK on a device (`adb install rust-market-0.4.1.apk` or copy it to the phone and open
 it). The APK is signed with a self-generated release key, so allow installation from unknown
 sources if Android asks. Run the desktop executable directly on Windows 10/11 x64 (no installer).
 The repo itself does not contain binaries; they are attached to Releases.
 
 ## Google Play
 
-Version 0.4.0 is the current Play-target build (versionCode 9): target SDK 36, 16 KB native page
+Version 0.4.1 is the current Play-target build (versionCode 10): target SDK 36, 16 KB native page
 alignment, predictive back, background monitor isolated in its own process, hardened against
 crashes and corrupt state, alarm-stream alert audio, Instagram-style waveform ringtone trimmer,
-snooze/dismiss actions, percent and one-shot alerts, alert history, home-screen widgets, Telegram
-alerts, English/Bahasa Indonesia UI, chart indicators with zoom/pan, backup/restore and adaptive
-polling. The store graphics and privacy policy live in this repository. See
-[`store/listing.md`](store/listing.md) for the listing text, declaration answers and Play Console
-checklist. Publishing on Google Play requires the account owner's Play Console account.
+snooze/dismiss actions, percent and one-shot alerts, alert history with local-timezone timestamps,
+home-screen widgets, Telegram alerts, English/Bahasa Indonesia UI, chart indicators with zoom/pan,
+backup/restore and adaptive polling. 0.4.1 also fixes Android Activity recreation (the app can be
+closed with Back and relaunched safely within the same process) and adds Windows tray/background
+monitoring with automatic Telegram alert delivery. The store graphics and privacy policy live in
+this repository. See [`store/listing.md`](store/listing.md) for the listing text, declaration
+answers and Play Console checklist. Publishing on Google Play requires the account owner's Play
+Console account.
+
+## What's new in 0.4.1
+
+- **Local-timezone alert history**: timestamps are rendered in the device's local timezone
+  (`MM-DD HH:MM`) instead of UTC.
+- **Android Activity recreation fixed**: vendored `winit` 0.30.13 and `cpui` 0.4.3 patches make the
+  event loop exit on `MainEvent::Destroy` and replace the stale `AndroidApp`; the
+  `MainActivity.onDestroy()` process-kill workaround is removed. Back from the main screen finishes
+  the Activity normally, leaving `:monitor` alive, and relaunch starts a fresh Activity in the same
+  process without `EventLoop can't be recreated` or an ANR.
+- **Desktop tray and background monitoring (Windows)**: closing the window hides it to the system
+  tray; the tray menu has Open and Quit, and left-click or double-click reopens the window. While
+  hidden, a 1-second tick keeps quote polling, alert checks, alert history and Telegram delivery
+  running.
+- **Desktop automatic Telegram delivery**: alert messages are sent through the same Telegram Bot
+  API helper as the Test message (with the token), and delivery results are surfaced in the
+  Telegram status line.
+- **Fresh 0.4.1 store assets**: new emulator screenshots (`docs/screenshots/`) and an FGS
+  declaration recording (`store/fgs-declaration-0.4.1.mp4`).
 
 ## Features
 
@@ -131,13 +154,15 @@ Open **Settings** (sliders icon in the header) to configure:
 - If no file is attached, custom sound is disabled, or playback fails, the app falls back to the
   system default ringtone.
 
-### Telegram alerts (0.4.0)
+### Telegram alerts (0.4.0, desktop delivery 0.4.1)
 
 Enable **Send alerts to Telegram** in Settings, paste a bot token from [@BotFather](https://t.me/BotFather)
 and the target chat ID, then tap **Test message**. Triggered alerts are sent with the alert text
 (condition, threshold, current price) through the Telegram Bot API; failures are logged without
 exposing the token and never block the local notification. Telegram delivery runs from the Android
-monitor service; the desktop build supports the same test message and settings fields.
+monitor service. On desktop (0.4.1) each triggered alert is sent asynchronously from the background
+tick loop, even while the window is hidden in the tray; the result is written to
+`telegram-delivery.json` and shown in the settings Telegram status line.
 
 ### Backup & restore (0.4.0)
 
@@ -148,7 +173,7 @@ monitor service; the desktop build supports the same test message and settings f
   "format": "rust-market-backup",
   "version": 1,
   "exported_at": 1798872000000,
-  "app_version": "0.4.0",
+  "app_version": "0.4.1",
   "config": { "...": "full Config object" }
 }
 ```
@@ -168,13 +193,20 @@ picked up immediately by the monitor service. On Android the picker result is st
   the widget opens Rust Market. Green/red changes and `—` placeholders for unavailable prices are
   localized.
 
-### Desktop parity (0.4.0)
+### Desktop parity (0.4.0, tray/background 0.4.1)
 
 The desktop build shares the same watchlist, charts, indicators, zoom/pan, percent/once alerts,
 alert history, Telegram settings/test, backup export/import with native file dialogs, language
 selection, vibration/volume settings (stored for parity; audio playback is Android-only) and
 adaptive polling. Home-screen widgets are Android-only. Alert popups on desktop are shown in-app
 and appended to `alert_history.json`.
+
+On Windows (0.4.1) the app runs with a system tray icon: closing the window hides it instead of
+exiting, the tray menu offers **Open Rust Market** and **Quit Rust Market**, and left-clicking or
+double-clicking the tray icon reopens the window. Background monitoring continues while hidden: a
+1-second tick polls config/backup files, evaluates alerts and sends Telegram messages for triggered
+alerts. The initial window is opened once at startup; **Quit Rust Market** ends the tray, background
+workers and the process.
 
 ### Do Not Disturb & alarm audio (0.2.1)
 
@@ -248,6 +280,7 @@ Everything is stored in the app's private data directory under `rust-market/`:
 | `widget.json` | Last widget snapshot: `{updatedAt, language, entries:[{symbol,price,decimals,change,live}]}` |
 | `import-pending.json` | Staged backup file written by the Android picker and consumed by the UI |
 | `telegram-test.json` | Last Telegram test result: `{ok, message, at}` |
+| `telegram-delivery.json` | Pending desktop Telegram alert delivery result, consumed by the UI into the Telegram status line |
 
 Example `config.json`:
 
@@ -363,9 +396,11 @@ cargo build --release
 ./target/release/rust-market        # rust-market.exe on Windows
 ```
 
-The 0.4.0 desktop build is published as `rust-market-0.4.0-windows-x64.exe` on the Releases page.
+The 0.4.1 desktop build is published as `rust-market-0.4.1-windows-x64.exe` on the Releases page.
 It uses `%APPDATA%\rust-market\` for config, symbol cache, alert history and ringtone files; no
-installer is required.
+installer is required. On Windows the build links `tray-icon` 0.21 and runs through
+`cpui::run_in_background`; closing the window hides it to the tray, and the tray menu's Quit item
+exits the process.
 
 ## Project layout
 
@@ -379,31 +414,33 @@ installer is required.
 │   ├── config.rs       # config.json / backup envelope / alert sanitizing / ringtone files
 │   ├── history.rs      # alert_state.json + alert_history.json shared with the service
 │   ├── i18n.rs         # English / Bahasa Indonesia strings and locale resolution
+│   ├── tray.rs         # Windows system tray icon, menu and click actions (Windows only)
 │   ├── android.rs      # JNI bridge to RingtoneBridge and PlatformBridge (Android only)
 │   ├── lib.rs          # Module wiring and android_main
-│   └── main.rs         # Desktop entry point
+│   └── main.rs         # Desktop entry point (cpui::run_in_background on Windows)
+├── vendor/             # Patched winit 0.30.13 and cpui 0.4.3 (Android Activity recreation fix)
+├── assets/             # Tray icon RGBA bytes
 ├── android/            # Gradle project (Java layer + manifest + widget resources)
 ├── docs/               # Landing page, privacy policy and README screenshots (GitHub Pages /docs)
-├── store/              # Play Store icon, feature graphic and listing/declaration checklist
+├── store/              # Play Store icon, feature graphic, FGS declaration video and listing checklist
 ├── scripts/            # Small API probe scripts
 ├── memory/             # Development notes and build/test findings
-├── dist/               # Local release APK/AAB/EXE output (gitignored; uploaded to Releases)
+├── dist/               # Local release APK/AAB/EXE/MP4 output (gitignored; uploaded to Releases)
 └── Cargo.toml
 ```
 
 ## Known limitations
 
-- **Activity teardown on Android**: the app is built on CPUI 0.4.3 and winit 0.30.13, whose
-  Android backend never exits the event loop when the native activity is destroyed. Version 0.1.4
-  mitigates this: common configuration changes (font scale, locale, layout direction, dark mode,
-  density and screen size) are handled without recreating the activity,
-  `MainActivity.onDestroy()` ends only the UI process before the native teardown can deadlock, and
-  `AlertService` plus `BootReceiver` run in the separate `:monitor` process. The foreground
-  monitor, its polling loop and its notification therefore survive closing the UI, swiping the
-  task from Recents, and sticky service restarts. A configuration change not listed in
-  `AndroidManifest.xml` (for example the system's asset-path change right after boot) can still
-  recreate the activity, so launching the app once the system has settled avoids it. A complete
-  fix requires patching the upstream crates.
+- **Activity teardown on Android (fixed in 0.4.1)**: the app vendors `winit` 0.30.13 and `cpui`
+  0.4.3 under `vendor/` (selected through `[patch.crates-io]`) with two patches: winit exits the
+  event loop on `MainEvent::Destroy` and lifts the non-Android one-event-loop guard for the Android
+  platform, and CPUI stores the `AndroidApp` in a replaceable slot so a fresh Activity in the same
+  process gets a fresh handle. `MainActivity.onDestroy()` no longer kills the UI process; Back from
+  the main screen finishes the Activity cleanly and relaunching opens a new Activity in the same
+  process while `AlertService`/`BootReceiver` continue in `:monitor`. Common configuration changes
+  (font scale, locale, layout direction, dark mode, density and screen size) are still handled
+  without recreating the Activity, and the foreground monitor + notification survive closing the
+  UI, swiping the task from Recents, and sticky service restarts.
 - **Full-screen alerts on Android 14+**: Android only grants full-screen notification permission
   automatically to calling and alarm apps. Rust Market asks once for this permission in system
   settings; if it is declined or later revoked, alerts fall back to a heads-up notification with
@@ -430,8 +467,10 @@ installer is required.
 - **Desktop**: the desktop target compiles and shares the same UI; Android remains the primary
   tested target. Custom ringtone preview/playback, vibration, volume escalation, full-screen
   alerts, notification actions and home-screen widgets are Android-only; desktop alert popups are
-  shown in-app and recorded in `alert_history.json`. Desktop Telegram alert delivery is limited to
-  the Test message; background alert-to-Telegram delivery runs on Android.
+  shown in-app and recorded in `alert_history.json`. On Windows (0.4.1) closing the window hides it
+  to the tray while background monitoring, alert checks and Telegram delivery keep running; tray
+  icon and menu are Windows-only (other desktop platforms exit on window close). Telegram alert
+  delivery happens while the desktop process is running.
 - biquote.io is a third-party data source; quotes may be delayed, stale, or unavailable, and
   markets can be closed. Alerts are checked on an adaptive poll (15 seconds while live quotes are
   present) and are not guaranteed to catch every price movement.

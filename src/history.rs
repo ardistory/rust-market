@@ -114,25 +114,16 @@ impl AlertRuntimeState {
     }
 }
 
-/// Formats a Unix-millisecond timestamp as `MM-DD HH:MM` in UTC.
+/// Formats a Unix-millisecond timestamp as `MM-DD HH:MM` in the device's local timezone.
+///
+/// Falls back to UTC only when the platform local offset cannot be resolved.
 pub fn format_timestamp(timestamp_ms: u64) -> String {
-    let total_minutes = timestamp_ms / 60_000;
-    let minutes = total_minutes % 60;
-    let total_hours = total_minutes / 60;
-    let hours = total_hours % 24;
-    let days = (total_hours / 24) as i64;
-    // Civil-from-days, Howard Hinnant's algorithm (epoch 1970-01-01).
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let _ = y;
-    format!("{:02}-{:02} {:02}:{:02}", m, d, hours, minutes)
+    let Some(utc) = chrono::DateTime::from_timestamp_millis(timestamp_ms.min(i64::MAX as u64) as i64) else {
+        return String::from("--");
+    };
+    utc.with_timezone(&chrono::Local)
+        .format("%m-%d %H:%M")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -140,11 +131,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timestamp_formats_civil_date() {
-        // 2027-01-02T06:20:00Z.
-        let ms = 1_798_870_800_000;
-        assert_eq!(format_timestamp(ms), "01-02 06:20");
-        assert_eq!(format_timestamp(0), "01-01 00:00");
+    fn timestamp_formats_in_local_timezone() {
+        // 2027-01-02T06:20:00Z renders as civil time in the host's local offset.
+        let ms = 1_798_870_800_000u64;
+        let expected = chrono::DateTime::from_timestamp_millis(ms as i64)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string();
+        assert_eq!(format_timestamp(ms), expected);
+        assert_eq!(format_timestamp(0).len(), 11);
+        assert_eq!(&format_timestamp(0)[2..3], "-");
+        assert_eq!(&format_timestamp(0)[8..9], ":");
+        // Sub-second milliseconds truncate rather than round into the next minute.
+        assert_eq!(format_timestamp(59_999), format_timestamp(0));
     }
 
     #[test]

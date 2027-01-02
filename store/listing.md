@@ -1,7 +1,7 @@
 # Google Play Store listing — Rust Market
 
-Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.4.0**
-(`dev.rustmarket`, versionCode 9). Nothing in this folder is uploaded automatically; the Play
+Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.4.1**
+(`dev.rustmarket`, versionCode 10). Nothing in this folder is uploaded automatically; the Play
 Console account, the AAB upload and the declarations are completed by the account owner.
 
 ## Build to upload
@@ -9,14 +9,17 @@ Console account, the AAB upload and the declarations are completed by the accoun
 | Item | Value |
 | --- | --- |
 | Package | `dev.rustmarket` |
-| Version | `0.4.0` (versionCode `9`) |
-| Bundle to upload | `dist/rust-market-0.4.0.aab` |
-| APK (GitHub / direct install only) | `dist/rust-market-0.4.0.apk` |
+| Version | `0.4.1` (versionCode `10`) |
+| Bundle to upload | `dist/rust-market-0.4.1.aab` |
+| APK (GitHub / direct install only) | `dist/rust-market-0.4.1.apk` |
+| Windows desktop build | `dist/rust-market-0.4.1-windows-x64.exe` |
 | Min SDK / target SDK | 26 / 36 (Android 16) |
 | Native ABIs | `arm64-v8a`, `x86_64` |
 | 16 KB page alignment | AAB `BundleConfig`: `PAGE_ALIGNMENT_16K`; ELF LOAD segments aligned to `0x4000` |
 | Upload certificate | `CN=Rust Market, OU=Mobile, O=Rust Market, L=Unknown, ST=Unknown, C=ID` |
 | Certificate SHA-256 | `2D:67:2B:46:0F:84:AF:C0:1D:5B:85:11:36:D4:13:9A:FD:96:0F:0C:23:FF:40:42:C7:8B:AE:72:FF:20:3B:6D` |
+| AAB SHA-256 | `33D0C794C5A96C63BD0AE69676A1F623D119AF3E5FDC1398B69EDD6FAB50FB7B` (5,818,565 bytes) |
+| APK SHA-256 | `2BE2B5D6621935B6F1505739F4906BC574F3D374CD27B2B569B98A383BAFD510` (13,165,963 bytes) |
 
 Keep `android/keystore.properties` and the release keystore backed up privately (both are gitignored).
 Play uses the AAB, not the APK.
@@ -58,7 +61,7 @@ ALERTS THAT WORK IN THE BACKGROUND
 - Choose the system ringtone or attach your own audio file, trim it with a waveform slider, and preview the loop.
 - Pick a vibration pattern (Default, Pulse, Long, Off) and optionally ramp alert volume from 20% to full.
 - When an alert triggers: heads-up notification with Stop sound, Snooze 15m and Dismiss, full-screen alert with Snooze 1h, alarm-stream ringtone and optional Telegram message.
-- Alert history keeps the last 200 triggers.
+- Alert history keeps the last 200 triggers with local-timezone timestamps.
 - A foreground monitor runs in its own process, keeps checking your alerts while the app is in the background or swiped away from Recents, and is restored after reboot.
 
 HOME-SCREEN WIDGETS
@@ -86,7 +89,11 @@ Short description:
 Full description: translate the English block above, keeping the same claims (no accounts, no
 ads, no tracking, biquote.io data source, not financial advice).
 
-### Release notes for 0.4.0 (max 500 characters)
+### Release notes for 0.4.1 (max 500 characters)
+
+> New in 0.4.1: alert-history timestamps now use the device timezone, Android Activity recreation and relaunch are fixed, and the Windows desktop app keeps monitoring alerts in the system tray with automatic Telegram delivery.
+
+### Previous release notes (0.4.0)
 
 > New in 0.4.0: percent and once alerts, snooze/dismiss actions, alert history, home-screen widgets, optional Telegram alerts, English/Bahasa Indonesia, MA/RSI chart indicators with zoom and pan, more chart intervals, backup and restore, vibration patterns, volume ramp and adaptive polling.
 
@@ -96,9 +103,13 @@ ads, no tracking, biquote.io data source, not financial advice).
 | --- | --- | --- |
 | App icon | `store/icon-512.png` | 512×512, 32-bit PNG with alpha, 27 KB (max 1024 KB) |
 | Feature graphic | `store/feature-graphic.png` | 1024×500, 24-bit PNG, no alpha, 108 KB |
-| Phone screenshots | `docs/screenshots/market.png`, `add-pair.png`, `chart-candles.png`, `chart-area.png`, `settings.png`, `alerts.png`, `alert-notification.png`, `alert-screen-off.png` | 1080×2400 PNG, 8 images (Play requires 2–8) |
+| Phone screenshots | `docs/screenshots/market.png`, `add-pair.png`, `chart-candles.png`, `chart-area.png`, `settings.png`, `alerts.png`, `alert-notification.png`, `alert-screen-off.png` | 1080×2400 PNG, 8 images (Play requires 2–8), fresh 0.4.1 emulator captures |
+| FGS declaration video | `store/fgs-declaration-0.4.1.mp4` (also `dist/rust-market-0.4.1-fgs-declaration.mp4`) | 1080×2400 H.264 MP4, 31.5 s, 2,777,392 bytes, sha256 `83196290325D33797210AB70AE6189D54666FD6172A936876DDD6BAA77B03621` |
 
-Upload the eight screenshots in the order above. All are real captures from the app.
+Upload the eight screenshots in the order above. All are real captures from the app (0.4.1 release
+APK on the API 36 / 16 KB emulator): settings shows the waveform ringtone trimmer, alerts shows two
+triggered alerts plus history rows in local time, notification shows Stop sound / Snooze 15m /
+Dismiss, and the screen-off shot shows the full-screen alert after the screen was turned off.
 
 ## Store settings
 
@@ -159,9 +170,11 @@ Upload the eight screenshots in the order above. All are real captures from the 
     restarted. The monitor runs in a separate :monitor process, survives swiping the app from
     Recents, uses START_STICKY recovery after process death and restarts after reboot; a
     notification with a Stop sound action and a full-screen alert are shown when an alert fires."
-  - **Video**: record a short screen capture (30–60 s) showing: set an alert → leave the app /
-    turn the screen off → alert notification/full-screen alert appears. Upload it unlisted
-    (YouTube or Google Drive) and paste the link. **TODO: record and add link before submitting.**
+  - **Video**: screen capture showing an alert being created for BTCUSD, leaving the app, turning
+    the screen off and the full-screen alert appearing when the price condition is met. Recorded
+    on 0.4.1: `store/fgs-declaration-0.4.1.mp4` (31.5 s, 1080×2400 H.264, sha256 above; alert
+    triggered at `15:05:23` local while the screen was off). **Owner TODO: upload the MP4 unlisted
+    (YouTube or Google Drive) and paste the link into Play Console before submitting.**
 - **Permissions declarations**: `USE_FULL_SCREEN_INTENT` and
   `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` may trigger manual review. Justify battery-optimization
   exemption as: price alerts must keep polling in the background when the screen is off; the
@@ -183,7 +196,7 @@ Upload the eight screenshots in the order above. All are real captures from the 
 2. **Create the app**: Play Console → Create app; app name `Rust Market: Price Alerts`,
    default language English (US), App, Free.
 3. **Upload the AAB**: Testing → Internal testing → Create new release → upload
-   `dist/rust-market-0.4.0.aab` → add release notes → save and roll out to internal testers.
+   `dist/rust-market-0.4.1.aab` → add release notes → save and roll out to internal testers.
    Add your own Google account as an internal tester, install from the Play link and smoke-test
    on a physical device. Remember to add the app to your testers list if you use a different
    account for Play.
@@ -195,13 +208,27 @@ Upload the eight screenshots in the order above. All are real captures from the 
    Collect feedback, fix issues, and upload a new AAB only when needed (versionCode must increase).
 7. **Apply for production access**: Play Console Home/Closed testing → Apply for production;
    complete the questions and submit. Wait for review (normally up to 7 days).
-8. **Production release**: Create a production release with `dist/rust-market-0.4.0.aab`, choose
+8. **Production release**: Create a production release with `dist/rust-market-0.4.1.aab`, choose
    countries, and roll out. A staged rollout (e.g. 20% → 50% → 100%) is optional.
 9. **After publishing**: keep the upload keystore safe for future releases; bump
    `versionCode`/`versionName` in `android/app/build.gradle.kts` for every new AAB.
 
 ## Testing already done (Android 16 / API 36, 16 KB page-size emulator)
 
+- 0.4.1 test: installed release-signed `dist/rust-market-0.4.1.apk` (versionCode 10) over 0.4.0.
+  Alert history timestamps changed from UTC to local time: an alert triggered at `15:02:59` on
+  `Asia/Bangkok` (+07) rendered as `01-02 15:02` (UTC would be `08:02`). A second alert
+  (`BTCUSD below 50000.00`) was created, the app was backgrounded with the screen turned off, and
+  the alert fired at `15:05:23` local with the screen waking to the full-screen alert (recorded in
+  `store/fgs-declaration-0.4.1.mp4`); notification actions Stop sound / Snooze 15m / Dismiss and
+  full-screen Open/Snooze/Dismiss were exercised and logged. Activity recreation: BACK on the main
+  screen finished `MainActivity` while the process and `:monitor` stayed alive, then
+  `am start dev.rustmarket/.MainActivity` created a second Activity in the same process that
+  rendered and interacted normally (Alerts tab, dark/light toggle, Settings, charts) with no
+  `EventLoop can't be recreated`, FATAL or ANR. `cargo test --lib --offline` 19/19; desktop
+  0.4.1 exe smoke test confirmed window hide on close, tray click reopen, tray Quit exit and
+  `%APPDATA%\rust-market\config.json` + `symbols.json` writes. Fresh 0.4.1 screenshots in
+  `docs/screenshots/`.
 - 0.4.0 test: installed release-signed `dist/rust-market-0.4.0.apk` (versionCode 9) over 0.3.0.
   Verified alert notification actions (Stop sound / Snooze 15m / Dismiss, snooze logged and
   countdown shown), percent/once alert creation and edit with preserved baseline, alert history

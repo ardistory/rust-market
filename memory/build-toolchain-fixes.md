@@ -41,3 +41,16 @@ cargo build --release                                                     # desk
 - Play prep assets/scripts: `S:\Downloads\cache\opencode\make_store_assets.ps1` generates `store\icon-512.png` and `store\feature-graphic.png` using System.Drawing. `docs\privacy.html` + `docs\index.html` are GitHub Pages (`/docs` on `main`). `store\listing.md` holds listing text, declarations and Console checklist.
 - Release APK is not debuggable: `adb root` fails on this image and `run-as dev.rustmarket` fails; app data (`/data/data/dev.rustmarket/files/rust-market/*.json`) can only be inspected through the UI or logcat.
 - Emulators: old AVD `rustmarket` = API 33 google_apis_playstore x86_64; Play test AVD `rustmarket36` = API 36 `google_apis_playstore_ps16k` x86_64, 16 KB pages, 1080x2400. Start commands (use `-dns-server 8.8.8.8 -no-audio` if emulator DNS hangs) and coordinates are in [[rust-market-project-overview]] ("Emulator Testing Notes"). On this host `TEMP`/`TMP` point at a read-only cache dir, so set `TEMP`/`TMP` to a writable dir before invoking adb/emulator. Wait ≥20 s after `sys.boot_completed=1` before launching the app. `bundletool install-apks` output is debug-signed, so uninstall the release-signed app before testing AAB-generated APKs on the same emulator.
+- **Vendored crate patches (0.4.1)**: `Cargo.toml` has `[patch.crates-io] winit = { path = "vendor/winit" }` and `cpui = { path = "vendor/cpui" }`. Both crates are committed under `vendor/` (winit 0.30.13, cpui 0.4.3 with edits). The Android Activity recreation fix lives in `vendor/winit/src/platform_impl/android/mod.rs` (`MainEvent::Destroy` -> `self.window_target.exit()`), `vendor/winit/src/event_loop.rs` (`EVENT_LOOP_CREATED` cfg'd off for `android_platform`, `AtomicBool` import cfg-gated to avoid desktop unused warnings), and replaceable `Mutex<Option<AndroidApp>>` in `vendor/cpui` + `src/android.rs`. Builds stay `--offline`-compatible; Cargo.lock updated. Both desktop `cargo build --release` and Android Gradle builds compile the vendored copies (cargo reports `Checking winit v0.30.13 (D:\...\vendor\winit)`).
+- **0.4.1 build notes**: Android release build with
+  `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain` (TEMP/TMP `S:\LARAGON\tmp`,
+  w64devkit first on PATH); outputs copied to `dist\rust-market-0.4.1.{apk,aab}` and
+  `target\release\rust-market.exe` -> `dist\rust-market-0.4.1-windows-x64.exe`. `bundletool-all-1.18.3.jar`
+  at `S:\LARAGON\tmp\bundletool-all-1.18.3.jar`; Java at `S:\laragon\bin\java\jdk-21\bin\java.exe`;
+  `aapt2`/`apksigner`/`zipalign` under `build-tools\36.0.0`. Helper:
+  `S:\LARAGON\tmp\winprobe.ps1` (Win32 EnumWindows/SendMessage smoke probe for desktop tray tests).
+- **Desktop tray test recipe**: launch exe with isolated `APPDATA` (temp dir), find windows via
+  `winprobe.ps1`; window class `Window Class` title `RustMarket`, tray hidden window class
+  `tray_icon_app`. `WM_CLOSE` (0x0010) hides main window; `tray_icon_app` message `6002`
+  (`WM_USER_TRAYICON`) lparam `0x0202` simulates left-click Up and reopens it; `WM_COMMAND` (0x0111)
+  wparam `1003` triggers the tray Quit item and exits the process.

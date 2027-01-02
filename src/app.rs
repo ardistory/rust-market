@@ -1,7 +1,7 @@
 //! Main app state and UI
 
 use cpui::{
-    Appearance, App, AppControl, BaseColor, Color, IconName, Sizing, Theme, Ui, Waker,
+    Appearance, App, AppControl, BaseColor, Color, IconName, Sizing, Theme, Ui, Waker, Window,
 };
 #[cfg(not(target_os = "android"))]
 use cpui::{FileDialog, FileDialogOutcome};
@@ -68,6 +68,10 @@ fn telegram_test_path() -> std::path::PathBuf {
     market_file("telegram-test.json")
 }
 
+fn telegram_delivery_path() -> std::path::PathBuf {
+    market_file("telegram-delivery.json")
+}
+
 fn import_pending_path() -> std::path::PathBuf {
     market_file("import-pending.json")
 }
@@ -84,7 +88,12 @@ struct TelegramTestResult {
 }
 
 #[cfg(not(target_os = "android"))]
-fn spawn_desktop_telegram_test(token: String, chat_id: String) {
+fn spawn_desktop_telegram_message(
+    token: String,
+    chat_id: String,
+    text: String,
+    result_path: std::path::PathBuf,
+) {
     std::thread::spawn(move || {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(12)))
@@ -93,7 +102,7 @@ fn spawn_desktop_telegram_test(token: String, chat_id: String) {
         let url = format!("https://api.telegram.org/bot{token}/sendMessage");
         let body = serde_json::json!({
             "chat_id": chat_id,
-            "text": "Rust Market test message"
+            "text": text
         });
         let (ok, message) = match agent.post(&url).send_json(&body) {
             Ok(_) => (true, "Message sent".to_string()),
@@ -101,7 +110,7 @@ fn spawn_desktop_telegram_test(token: String, chat_id: String) {
         };
         let payload = serde_json::json!({ "ok": ok, "message": message, "at": config::now_ms() });
         if let Ok(text) = serde_json::to_string(&payload) {
-            let _ = config::atomic_write(&telegram_test_path(), text.as_bytes());
+            let _ = config::atomic_write(&result_path, text.as_bytes());
         }
     });
 }
@@ -349,6 +358,12 @@ pub struct AppState {
     desktop_save_pending: bool,
     #[cfg(not(target_os = "android"))]
     desktop_open_pending: bool,
+    #[cfg(target_os = "windows")]
+    desktop_tray: Option<crate::tray::DesktopTray>,
+    #[cfg(target_os = "windows")]
+    desktop_tick_started: bool,
+    #[cfg(target_os = "windows")]
+    hide_on_next_frame: bool,
 }
 
 impl Default for AppState {
@@ -424,6 +439,12 @@ impl Default for AppState {
             desktop_save_pending: false,
             #[cfg(not(target_os = "android"))]
             desktop_open_pending: false,
+            #[cfg(target_os = "windows")]
+            desktop_tray: None,
+            #[cfg(target_os = "windows")]
+            desktop_tick_started: false,
+            #[cfg(target_os = "windows")]
+            hide_on_next_frame: false,
         }
     }
 }
@@ -438,6 +459,19 @@ impl App for AppState {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.update_pass(app))) {
             report_panic("update", payload);
+        }
+    }
+
+    fn close_requested(&mut self, _window: Window) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            // Keep background monitoring alive; the tray menu quits for real.
+            self.hide_on_next_frame = true;
+            false
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            true
         }
     }
 }
@@ -523,7 +557,12 @@ impl AppState {
         }
         #[cfg(not(target_os = "android"))]
         {
-            spawn_desktop_telegram_test(token, chat);
+            spawn_desktop_telegram_message(
+                token,
+                chat,
+                "Rust Market test message".to_string(),
+                telegram_test_path(),
+            );
         }
     }
 
@@ -586,6 +625,25 @@ impl AppState {
             }
         }
 
+        let delivery_path = telegram_delivery_path();
+        if delivery_path.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&delivery_path) {
+                let _ = std::fs::remove_file(&delivery_path);
+                if let Ok(result) = serde_json::from_str::<TelegramTestResult>(&text) {
+                    let lang = self.lang();
+                    let s = lang.strings();
+                    let message = if result.ok {
+                        s.telegram_alert_sent.to_string()
+                    } else if result.message.trim().is_empty() {
+                        s.telegram_alert_failed.to_string()
+                    } else {
+                        format!("{}: {}", s.telegram_alert_failed, result.message.trim())
+                    };
+                    self.telegram_status = Some((result.ok, message));
+                }
+            }
+        }
+
         let pending = import_pending_path();
         if pending.is_file() {
             let text = std::fs::read_to_string(&pending).ok();
@@ -596,33 +654,45 @@ impl AppState {
         }
     }
 
+    /// Loads config and starts the background workers. Runs once, before the first frame draws.
+    fn ensure_started(&mut self, waker: &Waker) -> bool {
+        if self.started {
+            return false;
+        }
+        self.started = true;
+        self.config = Config::load();
+        // Persist migrated ids/edit stamps before Java reads the config file.
+        self.config.save();
+        self.alerts = self.config.alerts.clone();
+        self.telegram_token = self.config.telegram_token.clone().unwrap_or_default();
+        self.telegram_chat_id = self.config.telegram_chat_id.clone().unwrap_or_default();
+        self.alert_history = history::load_history();
+        self.runtime_state = history::load_state();
+        if let Some((cached, stale)) = biquote::load_symbol_cache() {
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            s.catalogue = cached;
+            s.catalogue_rev += 1;
+            s.catalogue_stale = stale;
+        }
+        self.ringtone_meta = config::load_ringtone_meta();
+        self.ringtone_key = ringtone_key_of(&self.ringtone_meta);
+        self.ringtone_checked = Some(Instant::now());
+        self.file_checked = Some(Instant::now());
+        self.request_waveform_if_needed();
+        self.spawn_catalogue_refresh(waker.clone(), false);
+        self.spawn_fetch(waker.clone(), true);
+        true
+    }
+
     fn ui_pass(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
 
-        if !self.started {
-            self.started = true;
-            self.config = Config::load();
-            // Persist migrated ids/edit stamps before Java reads the config file.
-            self.config.save();
-            self.alerts = self.config.alerts.clone();
-            self.telegram_token = self.config.telegram_token.clone().unwrap_or_default();
-            self.telegram_chat_id = self.config.telegram_chat_id.clone().unwrap_or_default();
-            self.alert_history = history::load_history();
-            self.runtime_state = history::load_state();
-            if let Some((cached, stale)) = biquote::load_symbol_cache() {
-                let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                s.catalogue = cached;
-                s.catalogue_rev += 1;
-                s.catalogue_stale = stale;
-            }
-            self.ringtone_meta = config::load_ringtone_meta();
-            self.ringtone_key = ringtone_key_of(&self.ringtone_meta);
-            self.ringtone_checked = Some(Instant::now());
-            self.file_checked = Some(Instant::now());
-            self.request_waveform_if_needed();
-            self.spawn_catalogue_refresh(waker.clone(), false);
-            self.spawn_fetch(waker.clone(), true);
+        #[cfg(target_os = "windows")]
+        if std::mem::take(&mut self.hide_on_next_frame) {
+            ui.hide_window();
         }
+
+        self.ensure_started(&waker);
 
         // Keeps the periodic quote refresh and the loading indicators moving.
         ui.request_repaint_after(Duration::from_secs(1));
@@ -768,6 +838,60 @@ impl AppState {
 
     fn update_pass(&mut self, app: &mut AppControl<'_>) {
         let waker = app.waker();
+        let fresh = self.ensure_started(&waker);
+        #[cfg(not(target_os = "windows"))]
+        let _ = fresh;
+
+        #[cfg(target_os = "windows")]
+        {
+            if self.desktop_tray.is_none() {
+                self.desktop_tray = crate::tray::DesktopTray::install(&waker);
+            } else {
+                crate::tray::DesktopTray::update_waker(&waker);
+            }
+            if fresh && !app.windows().contains(&Window::MAIN) {
+                app.open_window(Window::MAIN, crate::app_options().size(420, 860));
+            }
+            let mut quit = false;
+            for action in crate::tray::DesktopTray::drain() {
+                match action {
+                    crate::tray::Action::Open => {
+                        if app.windows().contains(&Window::MAIN) {
+                            app.focus_window(Window::MAIN);
+                        } else {
+                            app.open_window(Window::MAIN, crate::app_options().size(420, 860));
+                        }
+                    }
+                    crate::tray::Action::Quit => quit = true,
+                }
+            }
+            if quit {
+                app.quit();
+                return;
+            }
+            if !self.desktop_tick_started {
+                self.desktop_tick_started = true;
+                let tick = waker.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    tick.wake();
+                });
+            }
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            if self.file_checked.map_or(true, |t| t.elapsed() >= FILE_POLL) {
+                self.file_checked = Some(Instant::now());
+                self.poll_files(&waker);
+            }
+            let quotes = {
+                let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.quotes.clone()
+            };
+            self.check_alerts(&quotes);
+        }
+
         let alert_count = self.alerts.len();
         let should_refresh = {
             let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -3127,8 +3251,36 @@ impl AppState {
             // Persist triggered/once state on desktop where no monitor service owns it.
             self.config.alerts = self.alerts.clone();
             self.config.save();
+            let telegram_target = if self.config.telegram_enabled {
+                match (
+                    self.config
+                        .telegram_token
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty()),
+                    self.config
+                        .telegram_chat_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty()),
+                ) {
+                    (Some(token), Some(chat)) => Some((token.to_string(), chat.to_string())),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             for entry in fired {
+                let alert_message = entry.message.clone();
                 history::append_history(entry);
+                if let Some((token, chat)) = &telegram_target {
+                    spawn_desktop_telegram_message(
+                        token.clone(),
+                        chat.clone(),
+                        format!("Rust Market: {alert_message}"),
+                        telegram_delivery_path(),
+                    );
+                }
             }
         }
         #[cfg(target_os = "android")]

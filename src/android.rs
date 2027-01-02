@@ -3,22 +3,22 @@
 
 #![allow(unsafe_code)]
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use cpui::AndroidApp;
 use jni::objects::{JObject, JValue};
 use jni::{Env, JavaVM, jni_sig, jni_str};
 
-static APP: OnceLock<AndroidApp> = OnceLock::new();
+static APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
 
 pub(crate) fn init(app: AndroidApp) {
-    let _ = APP.set(app);
+    *APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app);
 }
 
 fn with_activity<T>(
     f: impl FnOnce(&mut Env<'_>, &JObject<'_>) -> jni::errors::Result<T>,
 ) -> Option<T> {
-    let app = APP.get()?;
+    let app = APP.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     // SAFETY: the VM pointer is valid for the life of the process.
     let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
     let result = vm.attach_current_thread(|env| {

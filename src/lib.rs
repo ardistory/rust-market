@@ -9,6 +9,8 @@ pub mod chart;
 pub mod config;
 pub mod history;
 pub mod i18n;
+#[cfg(target_os = "windows")]
+pub mod tray;
 pub mod waveform;
 
 pub use app::AppState;

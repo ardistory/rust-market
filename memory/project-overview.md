@@ -17,34 +17,66 @@ backup/restore, Android home-screen widgets and adaptive polling.
 
 ## Current Version & Deliverables
 
-- Version 0.4.0 (versionCode 9) = full post-0.3.0 roadmap release: alert UX (snooze/dismiss,
-  history, once/percent alerts), backup/restore, home-screen widgets (2x1 and 4x2), Telegram
-  alerts + English/Bahasa Indonesia localization + vibration patterns/volume escalation, chart
-  indicators (MA20/MA50 + RSI14)/zoom/pan/more intervals, adaptive polling (15s live / 30s alerts
-  / 60s idle), and desktop parity (Telegram test message, native dialogs, alert history/state).
-  Builds on 0.3.0 (versionCode 8, waveform trim slider + DND alarm stream). targetSdk 36,
+- Version 0.4.1 (versionCode 10) = follow-up release: alert-history timestamps in the device's
+  local timezone (chrono `Local`), Android Activity recreation/relaunch fix via vendored patched
+  winit 0.30.13 + cpui 0.4.3 (event loop exits on `MainEvent::Destroy`, replaceable AndroidApp,
+  `MainActivity.onDestroy()` kill removed), Windows tray/background monitoring (close hides to tray,
+  tray Open/Quit, left-click reopens, 1s hidden tick runs quotes/alerts/history/Telegram), desktop
+  automatic Telegram alert delivery with status in settings, fresh 0.4.1 screenshots and FGS
+  declaration video. Builds on 0.4.0 (versionCode 9, full roadmap release). targetSdk 36,
   compileSdk 36, minSdk 26, 16 KB page-size aligned. Local outputs:
-  `dist\rust-market-0.4.0.apk`, `dist\rust-market-0.4.0.aab` (arm64-v8a + x86_64) and
-  `dist\rust-market-0.4.0-windows-x64.exe`. Earlier builds: 0.1.0–0.1.4 (versionCodes 1–5),
-  0.2.0 (versionCode 6), 0.2.1 (versionCode 7), 0.3.0 (versionCode 8).
+  `dist\rust-market-0.4.1.apk`, `dist\rust-market-0.4.1.aab` (arm64-v8a + x86_64),
+  `dist\rust-market-0.4.1-windows-x64.exe` and `dist\rust-market-0.4.1-fgs-declaration.mp4`.
+  Earlier builds: 0.1.0–0.1.4 (versionCodes 1–5), 0.2.0 (versionCode 6), 0.2.1 (versionCode 7),
+  0.3.0 (versionCode 8), 0.4.0 (versionCode 9).
 - GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`), releases
-  `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.2.0`, `v0.2.1`, `v0.3.0` and `v0.4.0` (Android APK + AAB +
-  Windows x64 exe). APKs/AABs/exes are gitignored and published only as Release assets. Auth for
-  pushes/API: token from `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed
-  ephemerally via `GIT_CONFIG_*` env vars (never stored in remote/config).
+  `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.2.0`, `v0.2.1`, `v0.3.0`, `v0.4.0` and new `v0.4.1`
+  (Android APK + AAB + Windows x64 exe; 0.4.0 release/tag/assets remain untouched). APKs/AABs/exes
+  are gitignored and published only as Release assets. Auth for pushes/API: token from
+  `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed ephemerally via
+  `GIT_CONFIG_*` env vars (never stored in remote/config).
 - Play Store preparation: listing text + Console checklist in `store/listing.md`; icon
   `store/icon-512.png` (512x512 ARGB), feature graphic `store/feature-graphic.png` (1024x500
-  RGB); `docs/index.html` and `docs/privacy.html` served via GitHub Pages (branch `main`, `/docs`):
+  RGB), FGS declaration video `store/fgs-declaration-0.4.1.mp4`; `docs/index.html` and
+  `docs/privacy.html` served via GitHub Pages (branch `main`, `/docs`):
   <https://ardistory.github.io/rust-market/> and
   <https://ardistory.github.io/rust-market/privacy.html>. **Not yet published on Play**; user must
-  own/verify Play Console account, supply public contact email, record FGS declaration video,
-  upload `rust-market-0.4.0.aab`.
+  own/verify Play Console account, supply public contact email, upload the FGS video unlisted,
+  upload `rust-market-0.4.1.aab`.
 - Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
   (signs with `android/keystore.properties` if present). `cpui.abis` in `android/gradle.properties`
-  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.4.0.{apk,aab}`.
+  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.4.1.{apk,aab}`.
 - Desktop build: `cargo build --release` → `target\release\rust-market.exe`; copies to
-  `dist\rust-market-0.4.0-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
-  window `RustMarket` responding); full desktop UI interaction limited.
+  `dist\rust-market-0.4.1-windows-x64.exe` (Windows entry uses `cpui::run_in_background` + tray).
+
+## Features Implemented in 0.4.1
+
+- **Local-timezone history**: `history::format_timestamp` uses `chrono::DateTime::from_timestamp_millis`
+  + `.with_timezone(&chrono::Local)` -> `%m-%d %H:%M`; `chrono` (0.4, no default features, `clock`
+  + `std`) added to Cargo.toml. Test `timestamp_formats_in_local_timezone`; verified on emulator
+  (15:02:59 +07 -> `01-02 15:02`).
+- **Android Activity recreation fix**: `vendor/winit` (0.30.13) Android `MainEvent::Destroy` now
+  calls `self.window_target.exit()`, the `EVENT_LOOP_CREATED` one-loop guard is cfg'd off for
+  `android_platform` (AtomicBool import cfg-gated to avoid desktop warnings); `vendor/cpui`
+  (0.4.3) and `src/android.rs` store the AndroidApp in `Mutex<Option<AndroidApp>>` so a recreated
+  Activity replaces the stale handle. `MainActivity.onDestroy()` process-kill workaround removed;
+  BACK finishes the Activity cleanly, same-process relaunch works without `EventLoop can't be
+  recreated` or ANR. `[patch.crates-io]` points at `vendor/winit` and `vendor/cpui`.
+- **Windows desktop tray/background**: `src/tray.rs` (`tray-icon` 0.21, `assets/tray-icon-32.rgba`,
+  menu Open Rust Market / Quit Rust Market, left-click/double-click Open); `src/main.rs` uses
+  `cpui::run_in_background`; `AppState::close_requested` hides the window on Windows instead of
+  exiting; `ensure_started` factored out of `ui_pass` and also called from `update_pass` so the
+  hidden window keeps a 1s tick running quotes/alerts/history; initial window opened once; tray
+  actions Open/Quit handled in `update_pass`.
+- **Desktop automatic Telegram delivery**: `spawn_desktop_telegram_message(token, chat, text,
+  result_path)` shared by Test message (`telegram-test.json`) and triggered alerts
+  (`telegram-delivery.json`); triggered desktop alerts send `Rust Market: <message>` when
+  Telegram is enabled; `telegram-delivery.json` consumed into `telegram_status` with localized
+  `telegram_alert_sent` / `telegram_alert_failed` strings (EN/ID).
+- **Store assets**: 8 fresh emulator screenshots in `docs/screenshots/` (market, add-pair,
+  chart-candles, chart-area, settings with waveform, alerts with local-time history,
+  alert-notification, alert-screen-off); FGS declaration recording
+  `store/fgs-declaration-0.4.1.mp4` (31.5 s, 1080x2400, 2,777,392 bytes).
 
 ## Features Implemented in 0.4.0
 
@@ -139,7 +171,7 @@ backup/restore, Android home-screen widgets and adaptive polling.
     audio is still played/looped only by `AlertService`.
   - Alert `decimals` passed from Rust (`item.optInt("decimals", default)`, clamped 0..8) so custom
     symbols format prices correctly in alerts/notifications.
-- **JNI bridge** (`src/android.rs`): `cpui::AndroidApp` stored in `OnceLock`; `JavaVM::from_raw(app.vm_as_ptr())`,
+- **JNI bridge** (`src/android.rs`): `cpui::AndroidApp` stored in `Mutex<Option<AndroidApp>>` (replaceable since 0.4.1); `JavaVM::from_raw(app.vm_as_ptr())`,
   `attach_current_thread`, `with_local_frame(8, …)`, `JObject::from_raw(env, app.activity_as_ptr())`,
   `env.call_static_method(jni_str!("dev/rustmarket/RingtoneBridge"), jni_str!("pickAudio"|"preview"|"stop"|"ensureWaveform"),
   jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(activity)])`.
@@ -148,19 +180,23 @@ backup/restore, Android home-screen widgets and adaptive polling.
 
 ```
 rust-market/
-├── Cargo.toml              # cpui 0.4.3, serde, serde_json, ureq 3.6, rustls, tokio, tokio-tungstenite, jni 0.22
+├── Cargo.toml              # cpui 0.4.3, chrono 0.4, serde, serde_json, ureq 3.6, rustls, tokio, tokio-tungstenite, jni 0.22; tray-icon 0.21 on Windows; [patch.crates-io] winit/cpui -> vendor/
 ├── src/
-│   ├── main.rs             # desktop entry
+│   ├── main.rs             # desktop entry (cpui::run_in_background on Windows)
 │   ├── lib.rs              # modules; android_main(): set_data_dir → android::init(app) → cpui::run(...)
-│   ├── app.rs              # AppState, all CPUI UI/state (watchlist, search, drawers, alerts, chart, ringtone, settings/backup/Telegram/history)
+│   ├── app.rs              # AppState, all CPUI UI/state (watchlist, search, drawers, alerts, chart, ringtone, settings/backup/Telegram/history); desktop tray/background/Telegram delivery (0.4.1)
+│   ├── tray.rs             # Windows tray icon/menu/click actions (Windows only, 0.4.1)
 │   ├── alert.rs            # legacy alert helpers
 │   ├── biquote.rs          # BiquoteClient (latest, ohlc, symbols), cache
 │   ├── chart.rs            # price_chart (area/candles), MA20/MA50, RSI(14), zoom/pan window, hit-test helpers
 │   ├── waveform.rs         # trim math (effective_range/grab_at/drag_range) + waveform painter + tests
 │   ├── config.rs           # Config, Alert/AlertKind, Language, VibrationPattern, ChartStyle, BackupFile/parse_backup, sanitize, RingtoneSettings/Meta, atomic_write
-│   ├── history.rs          # alert_state.json + alert_history.json shared with the service (cap 200)
+│   ├── history.rs          # alert_state.json + alert_history.json shared with the service (cap 200); format_timestamp local timezone (chrono)
 │   ├── i18n.rs             # English / Bahasa Indonesia strings and locale resolution
-│   └── android.rs          # JNI calls to dev.rustmarket.RingtoneBridge and PlatformBridge (Android only)
+│   └── android.rs          # JNI calls to dev.rustmarket.RingtoneBridge and PlatformBridge (Android only); Mutex<Option<AndroidApp>>
+├── vendor/winit            # winit 0.30.13 patched: MainEvent::Destroy exits loop; Android event-loop recreation allowed
+├── vendor/cpui             # cpui 0.4.3 patched: replaceable AndroidApp state on Android
+├── assets/                 # tray-icon-32.rgba
 ├── android/app/src/main/
 │   ├── AndroidManifest.xml # MainActivity (NativeActivity subclass, configChanges list), AlertActivity (UI process), AlertService + BootReceiver (:monitor process, stopWithTask=false), widget receivers
 │   └── java/dev/rustmarket/
@@ -247,12 +283,13 @@ rust-market/
   `adb shell dumpsys audio | Select-String 'state:started'`.
 - Test audio file: `S:\Downloads\cache\opencode\test_ringtone.wav` (75 s, 8 kHz tones), also on emulator
   `/sdcard/Download/test_ringtone.wav` (picked via DocumentsUI → `custom_ringtone.wav`, durationMs 75000).
-- Current emulator state (2027-01-02 after 0.4.0 tests and `pm clear dev.rustmarket`): fresh
-  defaults (English/System, default six-pair watchlist, no alerts, no custom ringtone, chart Area
-  without indicators), release-signed 0.4.0 APK installed (versionCode 9), POST_NOTIFICATIONS
-  granted, USE_FULL_SCREEN_INTENT appop allow, battery whitelist; `:monitor` pid running with
-  foreground notification 1001 "Rust Market is running" / "Active · no alerts set". Old widget
-  instances from earlier tests may remain on the Pixel Launcher home until refreshed/removed.
+- Current emulator state (2027-01-02 after 0.4.1 tests): release-signed 0.4.1 APK installed
+  (versionCode 10), timezone `Asia/Bangkok` (+07), custom ringtone `ring.wav` attached
+  (`custom_ringtone.wav`, 15000 ms, trim start=5040 ms end=14961 ms), two triggered alerts
+  (`BTCUSD Above 46600.00`, `BTCUSD Below 50000.00`) and two history entries (`01-02 15:05`,
+  `01-02 15:02`), notification permission, full-screen intent appop and battery whitelist granted,
+  `:monitor` running. Test video `fgs-declaration-041.mp4` copied to `S:\LARAGON\tmp\` and
+  `store/fgs-declaration-0.4.1.mp4`; screenshots in `_shots041/` (temp) and docs/screenshots.
 
 ### Verified on Emulator (0.1.2)
 
@@ -327,6 +364,56 @@ rust-market/
 - Screenshots: `%LOCALAPPDATA%\Temp\opencode-adb\{settings1..5,persist,music_attached,music_trimmed}.png`;
   `docs/screenshots/settings.png` updated to the trimmed waveform capture (`music_trimmed.png`).
 
+### Verified on Emulator API 36 / 16 KB pages (0.4.1 — local time, Activity fix, desktop tray/Telegram)
+
+- Rust: `cargo test --offline --lib` 19/19 pass, including
+  `history::tests::timestamp_formats_in_local_timezone`; `cargo check --offline --all-targets`
+  exit 0; `cargo build --release --offline` exit 0. Android Gradle build
+  `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain` BUILD SUCCESSFUL
+  (1m 32s, log `S:\LARAGON\tmp\gradle-041b.log`), no Rust warnings.
+  Outputs: `dist\rust-market-0.4.1.apk` (13,165,963 bytes, sha256
+  `2BE2B5D6621935B6F1505739F4906BC574F3D374CD27B2B569B98A383BAFD510`),
+  `dist\rust-market-0.4.1.aab` (5,818,565 bytes, sha256
+  `33D0C794C5A96C63BD0AE69676A1F623D119AF3E5FDC1398B69EDD6FAB50FB7B`), and
+  `dist\rust-market-0.4.1-windows-x64.exe` (6,435,840 bytes, sha256
+  `9528B3BB802114256639FDB6726FF90D358CB154D869B3F3440C73F52DAB62B7`).
+- Validation: `bundletool-all-1.18.3.jar validate` exit 0 on 0.4.1 AAB; manifest versionCode 10,
+  versionName 0.4.1; `Config` shows `uncompressNativeLibraries.alignment = PAGE_ALIGNMENT_16K`;
+  `aapt2 dump badging` package `dev.rustmarket`, minSdk 26, targetSdk 36, native-code
+  `arm64-v8a` + `x86_64`; `apksigner verify` cert SHA-256
+  `2d672b460f84afc01d5b851136d4139afd960f0c23ff4042c78bae72ff203b6d`; `zipalign -c -P 16 -v 4`
+  successful; `llvm-readelf -lW` LOAD segments aligned `0x4000` on both ABIs.
+- Emulator (0.4.1 release APK installed over 0.4.0):
+  - Local-timezone history: alert triggered at `15:02:59` local (+07) displayed `01-02 15:02`
+    in Alert history (previously UTC `08:02`); second alert `15:05:23` -> `01-02 15:05`.
+  - Activity recreation: force-stop + launch renders normally; BACK on the main screen finishes
+    `MainActivity` (launcher resumes) while the UI process and `:monitor` stay alive; `am start
+    -n dev.rustmarket/.MainActivity` creates a new task (Task 30) and a second Activity in the
+    same pid, renders the UI, and Alerts tab / theme toggle / Settings / charts respond. Logcat
+    `Creating: Activity` twice, no `EventLoop can't be recreated`, no FATAL/ANR. (Setting
+    `always_finish_activities=1` + HOME did not destroy the Activity on this image, value reset to 0.)
+  - Screen-off alert + FGS recording: created `BTCUSD Below 50000.00`, HOME, KEYCODE_POWER off,
+    ~20 s later `Alert triggered: BTCUSD is below 50000.00 (now 46867.28)` + `Ringtone: custom
+    custom_ringtone.wav start=5040ms end=14961ms clip=9921ms track=15000ms`; `dumpsys power`
+    `mWakefulness=Awake`, focus `dev.rustmarket/.AlertActivity`; screenshot
+    `_shots041/after-screenoff.png` shows full-screen alert. Video recorded with `screenrecord`
+    at 1080x2400, 31.5 s, H.264 (`S:\LARAGON\tmp\fgs-declaration-041.mp4`, 2,777,392 bytes,
+    sha256 `83196290325D33797210AB70AE6189D54666FD6172A936876DDD6BAA77B03621`).
+  - Notification shade showed `BTCUSD price alert` / `BTCUSD is below 50000.00 (now 46867.28)`
+    with Stop sound / Snooze 15m / Dismiss, plus ongoing `Rust Market is running` /
+    `Monitoring 2 alerts · ...`; Dismiss logged `Alert dismissed: 2|...` and returned to the UI.
+  - Fresh 0.4.1 screenshots in `docs/screenshots/` (market, add-pair, chart-area,
+    chart-candles, settings with waveform, alerts with local-time history, alert-notification,
+    alert-screen-off).
+- Desktop 0.4.1 exe smoke (isolated `APPDATA`, helper `S:\LARAGON\tmp\winprobe.ps1`): window
+  `RustMarket` visible; `WM_CLOSE` hid the window (`IsWindowVisible=False`) while the process
+  stayed alive; tray window `tray_icon_app` message 6002 (`WM_USER_TRAYICON`) with lparam `0x0202`
+  reopened the window; tray `WM_COMMAND` wparam 1003 exited the process; temp APPDATA got
+  `rust-market\config.json` and `symbols.json`. (Desktop Telegram delivery and hidden-tick alert
+  evaluation code-verified; no live Telegram credentials on the bench.)
+- Docs refreshed: README, privacy policy, landing page, `store/listing.md` and both memory files
+  updated for 0.4.1.
+
 ### Verified on Emulator API 36 / 16 KB pages (0.4.0 — full roadmap release)
 
 - Rust: `cargo test --lib --offline` 19/19 pass (config/backup/sanitize, atomic writes, waveform,
@@ -374,7 +461,8 @@ rust-market/
   / `Active · no alerts set`; default watchlist restored. Screenshots/evidence in
   `%LOCALAPPDATA%\Temp\opencode-adb\s040-*.png`; final build log
   `%LOCALAPPDATA%\Temp\opencode-build\gradle-040-final.log`.
-- Minor known quirk: alert-history timestamps render in UTC (`01-02 07:09` for 14:09 +07).
+- Minor known quirk fixed in 0.4.1: alert-history timestamps now render in the device's local
+  timezone via chrono instead of UTC.
 
 ### Verified on Emulator API 36 / 16 KB pages (0.2.1 — DND alarm stream)
 
@@ -462,8 +550,21 @@ rust-market/
   `lib/arm64-v8a/librust_market.so` and `lib/x86_64/librust_market.so`.
 - No `FATAL EXCEPTION` / `Fatal signal` / `ANR in` / native linker errors during the run.
 
-### Known Issue: ANR on Activity recreation / Destroy (pre-existing CPUI 0.4.3 + winit 0.30.13 limitation)
+### Known Issue (fixed in 0.4.1): ANR on Activity recreation / Destroy (pre-existing CPUI 0.4.3 + winit 0.30.13 limitation)
 
+- **Resolved in 0.4.1** with vendored patched crates (`vendor/winit`, `vendor/cpui`,
+  `[patch.crates-io]`):
+  - `vendor/winit/src/platform_impl/android/mod.rs`: `MainEvent::Destroy` now calls
+    `self.window_target.exit()` so `android_main` returns and `android-activity` can finish
+    teardown.
+  - `vendor/winit/src/event_loop.rs`: the `EVENT_LOOP_CREATED` one-event-loop-per-process guard is
+    cfg'd off for `android_platform` (each new Activity in the same process creates a fresh
+    event loop); `AtomicBool` import cfg-gated to keep desktop builds warning-free.
+  - `vendor/cpui` + `src/android.rs`: `AndroidApp` stored in `Mutex<Option<AndroidApp>>` and
+    replaced on each `android_main` (previously `OnceLock` kept the stale first Activity).
+  - `MainActivity.onDestroy()` process-kill workaround removed; BACK finishes the Activity
+    cleanly while the `:monitor` process keeps running, and relaunch works in the same process.
+    Verified on emulator 0.4.1 (see above). Original analysis retained below.
 - Symptom: "RustMarket isn't responding" (ANR, main thread blocked in
   `NativeActivity.onDestroy → unloadNativeCode → ~NativeCode` inside `libapp.so`).
 - Root cause: `android-activity` 0.6.2 `notify_destroyed()` waits for the Rust thread to set
@@ -509,10 +610,11 @@ rust-market/
 ### Possible Next Steps
 
 - Publish on Google Play: requires user Play Console account ($25 + identity verification), public
-  contact email, FGS declaration video link (short screen recording: create alert → background →
-  alert fires), and for new personal accounts 12 testers opted in for 14 days before production.
-  After production access, upload `dist\rust-market-0.4.0.aab`.
-- Patch/fork winit Android event loop + CPUI `APP` handling so activity recreation/finish is safe.
+  contact email, unlisted upload of `store/fgs-declaration-0.4.1.mp4` with link pasted into the
+  FGS declaration, and for new personal accounts 12 testers opted in for 14 days before
+  production. After production access, upload `dist\rust-market-0.4.1.aab`.
+- Verify desktop automatic Telegram delivery against a real bot token, and verify hidden-tick
+  alert triggering end-to-end on Windows (code paths unit/smoke checked only without credentials).
+- Verify 0.4.1 on a physical Android device (emulator only so far).
 - Desktop runtime UI verification (file dialog import + log output; preview is Android-only).
 - Optional: expand ringtone start options (currently 00:00–15:55), larger catalogue windows.
-- Minor: format alert-history timestamps in local time instead of UTC.

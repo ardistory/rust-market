@@ -33,8 +33,11 @@ public class MainActivity extends dev.cpui.CpuiActivity {
             if (RingtoneBridge.onActivityResult(this, requestCode, resultCode, data)) {
                 return;
             }
+            if (PlatformBridge.onActivityResult(this, requestCode, resultCode, data)) {
+                return;
+            }
         } catch (RuntimeException e) {
-            Log.w(TAG, "Audio picker result failed", e);
+            Log.w(TAG, "Picker result failed", e);
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);

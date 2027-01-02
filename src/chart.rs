@@ -2,8 +2,9 @@
 //!
 //! Drawn on `cpui::Painter` canvases: either an area gradient under a close-price
 //! line or OHLC candlesticks, with grid lines and price/time labels on the large
-//! chart. The large chart also draws a crosshair with a price pill and a plus
-//! button for setting an alert at that price.
+//! chart. The large chart can overlay MA20/MA50 moving averages and an RSI(14)
+//! panel, renders a zoomable/pannable window of bars, and draws a crosshair with a
+//! price pill and a plus button for setting an alert at that price.
 
 use cpui::{
     Color, ColorStop, FillRule, Font, GradientShape, LineCap, LineJoin, Painter, Path, Rect,
@@ -17,6 +18,15 @@ const AXIS: f32 = 88.0;
 const CHART_TOP: f32 = 10.0;
 const CHART_BOTTOM: f32 = 22.0;
 const PLUS_RADIUS: f32 = 10.0;
+/// Height reserved for the RSI sub-panel when it is enabled.
+pub const RSI_HEIGHT: f32 = 64.0;
+const RSI_GAP: f32 = 10.0;
+/// Smallest number of bars the zoom window keeps visible.
+pub const MIN_VIEW_BARS: usize = 12;
+
+const MA20_COLOR: u32 = 0xf59e0b;
+const MA50_COLOR: u32 = 0x38bdf8;
+const RSI_COLOR: u32 = 0xa78bfa;
 
 /// Formats `value` with a fixed number of decimals, e.g. `49091.50`.
 pub fn format_price(value: f64, decimals: usize) -> String {
@@ -26,8 +36,81 @@ pub fn format_price(value: f64, decimals: usize) -> String {
 /// A point selected on the detail chart: a candle and a price level.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crosshair {
+    /// Absolute bar index into the full bar list.
     pub bar: usize,
     pub price: f64,
+}
+
+/// Visible window of bars: `count` bars starting at absolute index `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub start: usize,
+    pub count: usize,
+}
+
+impl View {
+    pub fn full(total: usize) -> Self {
+        Self { start: 0, count: total.max(1) }
+    }
+
+    pub fn clamped(self, total: usize) -> Self {
+        let total = total.max(1);
+        let count = self.count.clamp(1, total);
+        let start = self.start.min(total.saturating_sub(count));
+        Self { start, count }
+    }
+
+    pub fn zoomed(self, total: usize) -> bool {
+        let clamped = self.clamped(total);
+        total > MIN_VIEW_BARS && clamped.count < total
+    }
+}
+
+/// Zooms `view` by `factor` (> 1 zooms in) keeping the bar at `anchor_frac` (0..=1 across the
+/// plot) in place, as a pinch does.
+pub fn zoom_view(view: View, total: usize, factor: f32, anchor_frac: f32) -> View {
+    let total = total.max(1);
+    let view = view.clamped(total);
+    if total <= MIN_VIEW_BARS || !factor.is_finite() || factor <= 0.0 {
+        return View::full(total);
+    }
+    let min_count = MIN_VIEW_BARS.min(total);
+    let anchor_frac = anchor_frac.clamp(0.0, 1.0);
+    let anchor_index = view.start as f64 + anchor_frac as f64 * view.count.saturating_sub(1) as f64;
+    let new_count = ((view.count as f64 / factor as f64).round() as usize).clamp(min_count, total);
+    let new_start = anchor_index - anchor_frac as f64 * new_count.saturating_sub(1) as f64;
+    View { start: new_start.round().max(0.0) as usize, count: new_count }.clamped(total)
+}
+
+/// Shifts the window by `delta_bars` (positive moves toward newer bars).
+pub fn pan_view(view: View, total: usize, delta_bars: i64) -> View {
+    let total = total.max(1);
+    let view = view.clamped(total);
+    let max_start = total.saturating_sub(view.count);
+    let start = (view.start as i64 + delta_bars).clamp(0, max_start as i64) as usize;
+    View { start, count: view.count }
+}
+
+/// Fraction of the plot width at canvas coordinate `x`, used to anchor pinch zoom.
+pub fn plot_fraction(w: f32, x: f32) -> f32 {
+    let plot_w = (w - 2.0 - AXIS).max(1.0);
+    ((x - 2.0) / plot_w).clamp(0.0, 1.0)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Indicators {
+    pub ma: bool,
+    pub rsi: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ChartOptions {
+    pub decimals: usize,
+    pub intraday: bool,
+    pub crosshair: Option<Crosshair>,
+    pub style: ChartStyle,
+    pub view: View,
+    pub indicators: Indicators,
 }
 
 fn closes(bars: &[OhlcBar]) -> Vec<f64> {
@@ -54,18 +137,68 @@ fn extent(values: &[f64]) -> (f64, f64) {
     (min, max)
 }
 
-fn price_extent(bars: &[OhlcBar], style: ChartStyle) -> (f64, f64) {
-    match style {
-        ChartStyle::Area => extent(&closes(bars)),
-        ChartStyle::Candles => {
-            let mut values = Vec::with_capacity(bars.len() * 2);
-            for b in bars {
-                values.push(b.low);
-                values.push(b.high);
-            }
-            extent(&values)
+fn sma(bars: &[OhlcBar], period: usize) -> Vec<Option<f64>> {
+    let mut out = vec![None; bars.len()];
+    if period == 0 {
+        return out;
+    }
+    let mut sum = 0.0;
+    for (i, bar) in bars.iter().enumerate() {
+        sum += bar.close;
+        if i >= period {
+            sum -= bars[i - period].close;
+        }
+        if i + 1 >= period && bar.close.is_finite() {
+            out[i] = Some(sum / period as f64);
         }
     }
+    out
+}
+
+fn rsi_value(avg_gain: f64, avg_loss: f64) -> f64 {
+    if avg_loss <= 0.0 {
+        100.0
+    } else {
+        100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    }
+}
+
+/// Wilder's RSI over the full bar list; entries before `period` are `None`.
+fn rsi_series(bars: &[OhlcBar], period: usize) -> Vec<Option<f64>> {
+    let n = bars.len();
+    let mut out = vec![None; n];
+    if period == 0 || n <= period {
+        return out;
+    }
+    let mut gain = 0.0;
+    let mut loss = 0.0;
+    for i in 1..=period {
+        let d = bars[i].close - bars[i - 1].close;
+        if !d.is_finite() {
+            return out;
+        }
+        if d > 0.0 {
+            gain += d;
+        } else {
+            loss -= d;
+        }
+    }
+    let p = period as f64;
+    let mut avg_gain = gain / p;
+    let mut avg_loss = loss / p;
+    out[period] = Some(rsi_value(avg_gain, avg_loss));
+    for i in (period + 1)..n {
+        let d = bars[i].close - bars[i - 1].close;
+        if !d.is_finite() {
+            continue;
+        }
+        let g = if d > 0.0 { d } else { 0.0 };
+        let l = if d < 0.0 { -d } else { 0.0 };
+        avg_gain = (avg_gain * (p - 1.0) + g) / p;
+        avg_loss = (avg_loss * (p - 1.0) + l) / p;
+        out[i] = Some(rsi_value(avg_gain, avg_loss));
+    }
+    out
 }
 
 fn trend_color(p: &Painter<'_>, values: &[f64]) -> Color {
@@ -128,27 +261,62 @@ impl Plot {
 struct Layout {
     plot: Plot,
     plot_right: f32,
+    view: View,
+    rsi: Option<(f32, f32)>,
 }
 
 impl Layout {
-    fn new(w: f32, h: f32, bars: &[OhlcBar], style: ChartStyle) -> Option<Layout> {
+    fn new(w: f32, h: f32, bars: &[OhlcBar], opts: &ChartOptions) -> Option<Layout> {
         if w < 60.0 || h < 60.0 || bars.len() < 2 {
             return None;
         }
-        let (min, max) = price_extent(bars, style);
+        let view = opts.view.clamped(bars.len());
+        let visible = &bars[view.start..view.start + view.count];
+        if visible.len() < 2 {
+            return None;
+        }
+        let rsi_on = opts.indicators.rsi && h >= 150.0;
+        let rsi_h = if rsi_on { RSI_HEIGHT } else { 0.0 };
+        let rsi_gap = if rsi_on { RSI_GAP } else { 0.0 };
+        let price_h = (h - CHART_TOP - CHART_BOTTOM - rsi_h - rsi_gap).max(40.0);
+
+        let mut values: Vec<f64> = Vec::with_capacity(visible.len() * 2);
+        match opts.style {
+            ChartStyle::Area => values.extend(closes(visible)),
+            ChartStyle::Candles => {
+                for b in visible {
+                    values.push(b.low);
+                    values.push(b.high);
+                }
+            }
+        }
+        if opts.indicators.ma {
+            let ma20 = sma(bars, 20);
+            let ma50 = sma(bars, 50);
+            for i in view.start..view.start + view.count {
+                if let Some(v) = ma20[i] {
+                    values.push(v);
+                }
+                if let Some(v) = ma50[i] {
+                    values.push(v);
+                }
+            }
+        }
+        let (min, max) = extent(&values);
         let span = (max - min).max(max.abs() * 0.002).max(1e-9);
         let (lo, hi) = (min - span * 0.05, max + span * 0.05);
         let plot = Plot {
             x0: 2.0,
             y0: CHART_TOP,
             w: (w - 2.0 - AXIS).max(1.0),
-            h: (h - CHART_TOP - CHART_BOTTOM).max(1.0),
+            h: price_h,
             min: lo,
             max: hi,
-            n: bars.len(),
+            n: visible.len(),
         };
         let plot_right = plot.x0 + plot.w;
-        Some(Layout { plot, plot_right })
+        let rsi = rsi_on.then_some((plot.y0 + plot.h + rsi_gap, rsi_h));
+        Some(Layout { plot, plot_right, view, rsi })
     }
 
     /// Y of the crosshair for `price`, kept clear of the plot's top and bottom edges.
@@ -166,17 +334,17 @@ pub fn hit_test(
     bars: &[OhlcBar],
     x: f32,
     y: f32,
-    style: ChartStyle,
+    opts: &ChartOptions,
 ) -> Option<Crosshair> {
     if !x.is_finite() || !y.is_finite() {
         return None;
     }
-    let layout = Layout::new(w, h, bars, style)?;
+    let layout = Layout::new(w, h, bars, opts)?;
     let plot = &layout.plot;
     let px = x.clamp(plot.x0, layout.plot_right);
     let py = y.clamp(plot.y0, plot.y0 + plot.h);
     Some(Crosshair {
-        bar: plot.bar_at(px),
+        bar: layout.view.start + plot.bar_at(px),
         price: plot.price_at(py),
     })
 }
@@ -187,9 +355,9 @@ pub fn plus_center(
     h: f32,
     bars: &[OhlcBar],
     price: f64,
-    style: ChartStyle,
+    opts: &ChartOptions,
 ) -> Option<(f32, f32)> {
-    let layout = Layout::new(w, h, bars, style)?;
+    let layout = Layout::new(w, h, bars, opts)?;
     Some((w - PLUS_RADIUS - 3.0, layout.crosshair_y(price)))
 }
 
@@ -201,9 +369,9 @@ pub fn hits_plus(
     price: f64,
     x: f32,
     y: f32,
-    style: ChartStyle,
+    opts: &ChartOptions,
 ) -> bool {
-    plus_center(w, h, bars, price, style).is_some_and(|(cx, cy)| {
+    plus_center(w, h, bars, price, opts).is_some_and(|(cx, cy)| {
         (x - cx).abs() <= PLUS_RADIUS + 4.0 && (y - cy).abs() <= PLUS_RADIUS + 4.0
     })
 }
@@ -250,6 +418,31 @@ fn draw_series(p: &mut Painter<'_>, plot: &Plot, values: &[f64], color: Color, w
         );
     }
 
+    let style = StrokeStyle::new(width).cap(LineCap::Round).join(LineJoin::Round);
+    p.stroke_path(&line, style, color);
+}
+
+/// Draws a moving-average style line over the visible slice, skipping leading `None` gaps.
+fn draw_overlay(p: &mut Painter<'_>, plot: &Plot, values: &[Option<f64>], color: Color, width: f32) {
+    let mut line = Path::new();
+    let mut started = false;
+    for (i, value) in values.iter().enumerate() {
+        let Some(v) = value else {
+            started = false;
+            continue;
+        };
+        if !v.is_finite() {
+            started = false;
+            continue;
+        }
+        let (x, y) = plot.point(i, *v);
+        if !started {
+            line.move_to(x, y);
+            started = true;
+        } else {
+            line.line_to(x, y);
+        }
+    }
     let style = StrokeStyle::new(width).cap(LineCap::Round).join(LineJoin::Round);
     p.stroke_path(&line, style, color);
 }
@@ -341,27 +534,24 @@ fn time_label(open_time: &str, intraday: bool) -> String {
     }
 }
 
-/// A full price chart (area line or candlesticks) with a price axis on the right
-/// and time labels below.
+/// A full price chart (area line or candlesticks) with a price axis on the right,
+/// optional MA overlays, an optional RSI sub-panel and time labels below.
 ///
-/// When `crosshair` is set, a dashed crosshair marks that candle and price,
+/// When `opts.crosshair` is set, a dashed crosshair marks that candle and price,
 /// with a price pill, "+" button and time pill drawn over the chart.
-pub fn price_chart(
-    p: &mut Painter<'_>,
-    bars: &[OhlcBar],
-    decimals: usize,
-    intraday: bool,
-    crosshair: Option<Crosshair>,
-    style: ChartStyle,
-) {
+pub fn price_chart(p: &mut Painter<'_>, bars: &[OhlcBar], opts: &ChartOptions) {
     let (w, h) = p.size();
-    let Some(layout) = Layout::new(w, h, bars, style) else {
+    let Some(layout) = Layout::new(w, h, bars, opts) else {
         return;
     };
     let plot = &layout.plot;
     let plot_right = layout.plot_right;
-    let values = closes(bars);
-    let last_index = bars.len() - 1;
+    let view = layout.view;
+    let visible = &bars[view.start..view.start + view.count];
+    let values = closes(visible);
+    let last_index = values.len() - 1;
+    let decimals = opts.decimals;
+    let intraday = opts.intraday;
 
     let theme = *p.theme();
     let muted = theme.muted_foreground;
@@ -384,13 +574,25 @@ pub fn price_chart(
         );
     }
 
+    // Moving averages render behind the price series.
+    if opts.indicators.ma {
+        let ma20 = sma(bars, 20);
+        let ma50 = sma(bars, 50);
+        let slice20: Vec<Option<f64>> =
+            ma20[view.start..view.start + view.count].to_vec();
+        let slice50: Vec<Option<f64>> =
+            ma50[view.start..view.start + view.count].to_vec();
+        draw_overlay(p, plot, &slice50, Color::hex(MA50_COLOR), 1.6);
+        draw_overlay(p, plot, &slice20, Color::hex(MA20_COLOR), 1.6);
+    }
+
     let color = trend_color(p, &values);
-    match style {
+    match opts.style {
         ChartStyle::Area => {
             draw_series(p, plot, &values, color, 2.0);
         }
         ChartStyle::Candles => {
-            draw_candles(p, plot, bars, &theme);
+            draw_candles(p, plot, visible, &theme);
         }
     }
 
@@ -402,15 +604,61 @@ pub fn price_chart(
     guide.move_to(plot.x0, last_y).line_to(plot_right, last_y);
     p.stroke_path(&guide, guide_style, color.alpha(0.45));
 
-    if style == ChartStyle::Area {
+    if opts.style == ChartStyle::Area {
         draw_last_point(p, plot, &values, color, 4.0);
     }
 
-    // Time labels: first, middle and last bar.
+    // RSI(14) sub-panel.
+    if let Some((rsi_y0, rsi_h)) = layout.rsi {
+        let rsi = rsi_series(bars, 14);
+        p.rect(
+            Rect::new(plot.x0, rsi_y0, plot.w, rsi_h),
+            theme.muted.alpha(0.55),
+        );
+        let rsi_of = |v: f64| rsi_y0 + ((100.0 - v) / 100.0) as f32 * rsi_h;
+        for level in [30.0_f64, 70.0] {
+            let y = rsi_of(level);
+            let mut line = Path::new();
+            line.move_to(plot.x0, y).line_to(plot_right, y);
+            p.stroke_path(&line, guide_style, muted.alpha(0.6));
+            p.text(
+                label_font,
+                (plot_right + 5.0, y - 6.0),
+                format!("{level:.0}"),
+                muted,
+            );
+        }
+        let mut line = Path::new();
+        let mut started = false;
+        let mut last_rsi: Option<f64> = None;
+        for i in view.start..view.start + view.count {
+            let Some(v) = rsi[i] else {
+                started = false;
+                continue;
+            };
+            let x = plot.x_of(i - view.start);
+            let y = rsi_of(v);
+            if !started {
+                line.move_to(x, y);
+                started = true;
+            } else {
+                line.line_to(x, y);
+            }
+            last_rsi = Some(v);
+        }
+        p.stroke_path(&line, StrokeStyle::new(1.6).cap(LineCap::Round), Color::hex(RSI_COLOR));
+        let caption = match last_rsi {
+            Some(v) => format!("RSI 14  {v:.1}"),
+            None => "RSI 14".to_string(),
+        };
+        p.text(label_font, (plot.x0 + 5.0, rsi_y0 + 3.0), caption, muted);
+    }
+
+    // Time labels: first, middle and last visible bar.
     let labels = [0usize, last_index / 2, last_index];
     let label_y = h - CHART_BOTTOM + 7.0;
     for (n, &index) in labels.iter().enumerate() {
-        let text = time_label(&bars[index].open_time, intraday);
+        let text = time_label(&visible[index].open_time, intraday);
         let width = p.measure(label_font, &text);
         let x = plot.x_of(index);
         let tx = match n {
@@ -422,8 +670,8 @@ pub fn price_chart(
     }
 
     // Crosshair, price pill, time pill and the alert "+" button.
-    if let Some(mark) = crosshair {
-        let bar = mark.bar.min(last_index);
+    if let Some(mark) = opts.crosshair {
+        let bar = mark.bar.clamp(view.start, view.start + view.count - 1) - view.start;
         let cx = plot.x_of(bar);
         let cy = layout.crosshair_y(mark.price);
         let accent = theme.accent;
@@ -464,7 +712,7 @@ pub fn price_chart(
         p.line((plus_cx - 4.5, cy), (plus_cx + 4.5, cy), 1.8, on_accent);
         p.line((plus_cx, cy - 4.5), (plus_cx, cy + 4.5), 1.8, on_accent);
 
-        let time_text = time_label(&bars[bar].open_time, intraday);
+        let time_text = time_label(&visible[bar].open_time, intraday);
         let time_w = p.measure(label_font, &time_text);
         let time_pill_w = time_w + 10.0;
         let time_x = (cx - time_pill_w / 2.0).clamp(plot.x0, (plot_right - time_pill_w).max(plot.x0));
@@ -479,5 +727,85 @@ pub fn price_chart(
             time_text,
             on_accent,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_keeps_anchor_bar_in_place() {
+        let total = 96;
+        let view = View::full(total);
+        let zoomed = zoom_view(view, total, 2.0, 0.5);
+        assert_eq!(zoomed.count, 48);
+        assert_eq!(zoomed.start, 24);
+        let zoomed_again = zoom_view(zoomed, total, 2.0, 0.0);
+        assert_eq!(zoomed_again.count, 24);
+        assert_eq!(zoomed_again.start, 24);
+        let out = zoom_view(zoomed_again, total, 0.25, 0.5);
+        assert_eq!(out, View::full(total));
+    }
+
+    #[test]
+    fn zoom_never_shrinks_below_minimum() {
+        let total = 96;
+        let view = zoom_view(View::full(total), total, 1000.0, 0.5);
+        assert_eq!(view.count, MIN_VIEW_BARS);
+        assert_eq!(view.start, 42);
+        assert!(view.zoomed(total));
+        let small = zoom_view(View::full(8), 8, 2.0, 0.5);
+        assert_eq!(small, View::full(8));
+    }
+
+    #[test]
+    fn pan_clamps_to_bounds() {
+        let total = 96;
+        let view = View { start: 24, count: 48 };
+        assert_eq!(pan_view(view, total, 100), View { start: 48, count: 48 });
+        assert_eq!(pan_view(view, total, -100), View { start: 0, count: 48 });
+        assert_eq!(pan_view(View::full(total), total, 10), View { start: 0, count: total });
+    }
+
+    #[test]
+    fn indicators_compute_wilder_rsi_and_sma() {
+        let bars: Vec<OhlcBar> = (0..40)
+            .map(|i| {
+                let close = 100.0 + (i as f64 * 0.7).sin() * 5.0 + i as f64 * 0.2;
+                OhlcBar {
+                    open_time: format!("2027-01-01T{:02}:00:00Z", i % 24),
+                    open: close - 0.5,
+                    high: close + 1.0,
+                    low: close - 1.0,
+                    close,
+                    volume: 0.0,
+                    tick_volume: 0,
+                    is_open: false,
+                }
+            })
+            .collect();
+        let avg = sma(&bars, 20);
+        assert!(avg[18].is_none());
+        let expected: f64 = bars[0..20].iter().map(|b| b.close).sum::<f64>() / 20.0;
+        assert!((avg[19].unwrap() - expected).abs() < 1e-9);
+        let rsi = rsi_series(&bars, 14);
+        assert!(rsi[13].is_none());
+        let first = rsi[14].expect("rsi starts at period");
+        assert!((0.0..=100.0).contains(&first));
+        let all_up = rsi_series(&bars[..20].iter().enumerate().map(|(i, _)| {
+            let close = 100.0 + i as f64;
+            OhlcBar {
+                open_time: String::new(),
+                open: close,
+                high: close,
+                low: close,
+                close,
+                volume: 0.0,
+                tick_volume: 0,
+                is_open: false,
+            }
+        }).collect::<Vec<_>>(), 14);
+        assert_eq!(all_up[14], Some(100.0));
     }
 }

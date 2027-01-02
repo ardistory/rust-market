@@ -10,21 +10,27 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use crate::alert::Condition;
 use crate::biquote::{self, BiquoteClient, OhlcBar, Quote, SymbolMeta};
-use crate::chart;
+use crate::chart::{self, ChartOptions, Indicators, View};
 use crate::config::{
-    self, Alert as ConfigAlert, ChartStyle, Condition as ConfigCondition, Config, RingtoneMeta,
-    MAX_WATCHLIST,
+    self, Alert as ConfigAlert, AlertKind, ChartStyle, Condition as ConfigCondition, Config,
+    Language, RingtoneMeta, VibrationPattern, MAX_PERCENT, MAX_WATCHLIST,
 };
+use crate::history::{self, AlertHistoryEntry, AlertRuntimeState};
+use crate::i18n::Lang;
 use crate::waveform::{self, TrimPart};
 
-const QUOTE_REFRESH: Duration = Duration::from_secs(15);
+const QUOTE_REFRESH_LIVE: Duration = Duration::from_secs(15);
+const QUOTE_REFRESH_ALERTS: Duration = Duration::from_secs(30);
+const QUOTE_REFRESH_IDLE: Duration = Duration::from_secs(60);
 const HISTORY_REFRESH: Duration = Duration::from_secs(300);
 const HISTORY_BARS: usize = 48;
 const DETAIL_BARS: usize = 96;
 const RINGTONE_POLL: Duration = Duration::from_millis(700);
+const FILE_POLL: Duration = Duration::from_millis(900);
+const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(20);
 
+#[cfg(not(target_os = "android"))]
 const AUDIO_FILTER: [&str; 9] = ["mp3", "m4a", "aac", "wav", "ogg", "opus", "flac", "mid", "midi"];
 
 static UI_PANIC_LOGGED: Once = Once::new();
@@ -41,19 +47,74 @@ fn report_panic(scope: &str, payload: Box<dyn std::any::Any + Send>) {
     });
 }
 
-const DURATION_OPTIONS: [(u32, &str); 11] = [
-    (5, "5 seconds"),
-    (10, "10 seconds"),
-    (15, "15 seconds"),
-    (20, "20 seconds"),
-    (30, "30 seconds"),
-    (45, "45 seconds"),
-    (60, "1 minute"),
-    (90, "1 min 30 s"),
-    (120, "2 minutes"),
-    (180, "3 minutes"),
-    (300, "5 minutes"),
-];
+const DURATION_OPTIONS: [u32; 11] = [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300];
+
+/// Adaptive polling: live quotes refresh fast, alerts-only medium, idle slow.
+fn poll_interval(quotes: &HashMap<String, Quote>, alert_count: usize) -> Duration {
+    if quotes.values().any(|q| q.is_live()) {
+        QUOTE_REFRESH_LIVE
+    } else if alert_count > 0 {
+        QUOTE_REFRESH_ALERTS
+    } else {
+        QUOTE_REFRESH_IDLE
+    }
+}
+
+fn market_file(name: &str) -> std::path::PathBuf {
+    config::market_dir().join(name)
+}
+
+fn telegram_test_path() -> std::path::PathBuf {
+    market_file("telegram-test.json")
+}
+
+fn import_pending_path() -> std::path::PathBuf {
+    market_file("import-pending.json")
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct TelegramTestResult {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    at: u64,
+}
+
+#[cfg(not(target_os = "android"))]
+fn spawn_desktop_telegram_test(token: String, chat_id: String) {
+    std::thread::spawn(move || {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(12)))
+            .build();
+        let agent = ureq::Agent::new_with_config(config);
+        let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+        let body = serde_json::json!({
+            "chat_id": chat_id,
+            "text": "Rust Market test message"
+        });
+        let (ok, message) = match agent.post(&url).send_json(&body) {
+            Ok(_) => (true, "Message sent".to_string()),
+            Err(error) => (false, error.to_string()),
+        };
+        let payload = serde_json::json!({ "ok": ok, "message": message, "at": config::now_ms() });
+        if let Ok(text) = serde_json::to_string(&payload) {
+            let _ = config::atomic_write(&telegram_test_path(), text.as_bytes());
+        }
+    });
+}
+
+fn format_percent_input(value: f64) -> String {
+    let text = format!("{value:.4}");
+    let trimmed = text.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 #[derive(Clone, Copy)]
 struct BuiltinSymbol {
@@ -155,18 +216,29 @@ pub fn dark_theme() -> Theme {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Interval {
+    M5,
     M15,
+    M30,
     H1,
     H4,
     D1,
 }
 
 impl Interval {
-    const ALL: [Interval; 4] = [Interval::M15, Interval::H1, Interval::H4, Interval::D1];
+    const ALL: [Interval; 6] = [
+        Interval::M5,
+        Interval::M15,
+        Interval::M30,
+        Interval::H1,
+        Interval::H4,
+        Interval::D1,
+    ];
 
     fn api(self) -> &'static str {
         match self {
+            Interval::M5 => "5m",
             Interval::M15 => "15m",
+            Interval::M30 => "30m",
             Interval::H1 => "1h",
             Interval::H4 => "4h",
             Interval::D1 => "1d",
@@ -175,7 +247,9 @@ impl Interval {
 
     fn label(self) -> &'static str {
         match self {
+            Interval::M5 => "5m",
             Interval::M15 => "15m",
+            Interval::M30 => "30m",
             Interval::H1 => "1H",
             Interval::H4 => "4H",
             Interval::D1 => "1D",
@@ -236,10 +310,22 @@ pub struct AppState {
     pending_remove: Option<String>,
     detail_interval: Interval,
     crosshair: Option<chart::Crosshair>,
+    chart_view_start: usize,
+    chart_view_count: usize,
+    chart_pan_mode: bool,
+    chart_pan: Option<(f32, usize, usize)>,
     add_symbol: usize,
+    add_symbol_code: String,
     add_price: String,
     add_condition: ConfigCondition,
+    add_kind: AlertKind,
+    last_add_kind: AlertKind,
+    add_once: bool,
+    add_baseline: f64,
     add_error: Option<String>,
+    edit_alert: Option<usize>,
+    alert_history: Vec<AlertHistoryEntry>,
+    runtime_state: AlertRuntimeState,
     toast: Option<String>,
     started: bool,
     ringtone_meta: Option<RingtoneMeta>,
@@ -250,8 +336,19 @@ pub struct AppState {
     waveform_requested: Option<(String, u64)>,
     trim_drag: Option<TrimPart>,
     trim_grab_offset_ms: i64,
+    file_checked: Option<Instant>,
+    telegram_token: String,
+    telegram_chat_id: String,
+    telegram_testing: bool,
+    telegram_test_started: Option<Instant>,
+    telegram_status: Option<(bool, String)>,
+    backup_status: Option<String>,
     #[cfg(not(target_os = "android"))]
     desktop_pick_pending: bool,
+    #[cfg(not(target_os = "android"))]
+    desktop_save_pending: bool,
+    #[cfg(not(target_os = "android"))]
+    desktop_open_pending: bool,
 }
 
 impl Default for AppState {
@@ -290,10 +387,22 @@ impl Default for AppState {
             pending_remove: None,
             detail_interval: Interval::H1,
             crosshair: None,
+            chart_view_start: 0,
+            chart_view_count: 0,
+            chart_pan_mode: false,
+            chart_pan: None,
             add_symbol: 0,
+            add_symbol_code: String::new(),
             add_price: String::new(),
             add_condition: ConfigCondition::Above,
+            add_kind: AlertKind::Price,
+            last_add_kind: AlertKind::Price,
+            add_once: false,
+            add_baseline: 0.0,
             add_error: None,
+            edit_alert: None,
+            alert_history: Vec::new(),
+            runtime_state: AlertRuntimeState::default(),
             toast: None,
             started: false,
             ringtone_meta: None,
@@ -302,8 +411,19 @@ impl Default for AppState {
             waveform_requested: None,
             trim_drag: None,
             trim_grab_offset_ms: 0,
+            file_checked: None,
+            telegram_token: String::new(),
+            telegram_chat_id: String::new(),
+            telegram_testing: false,
+            telegram_test_started: None,
+            telegram_status: None,
+            backup_status: None,
             #[cfg(not(target_os = "android"))]
             desktop_pick_pending: false,
+            #[cfg(not(target_os = "android"))]
+            desktop_save_pending: false,
+            #[cfg(not(target_os = "android"))]
+            desktop_open_pending: false,
         }
     }
 }
@@ -327,6 +447,17 @@ fn ringtone_key_of(meta: &Option<RingtoneMeta>) -> Option<(String, u64)> {
 }
 
 impl AppState {
+    fn lang(&self) -> Lang {
+        Lang::resolve(self.config.language)
+    }
+
+    fn notify_widgets(&self) {
+        #[cfg(target_os = "android")]
+        {
+            let _ = crate::android::refresh_widgets();
+        }
+    }
+
     /// Asks the Android bridge to decode waveform peaks when an attached track has none yet.
     fn request_waveform_if_needed(&mut self) {
         let Some(meta) = &self.ringtone_meta else {
@@ -346,13 +477,138 @@ impl AppState {
         }
     }
 
+    /// Trims the Telegram draft fields into the config; returns whether anything changed.
+    fn sync_telegram_drafts(&mut self) -> bool {
+        let token = self.telegram_token.trim();
+        let token_opt = if token.is_empty() { None } else { Some(token.to_string()) };
+        let chat = self.telegram_chat_id.trim();
+        let chat_opt = if chat.is_empty() { None } else { Some(chat.to_string()) };
+        let mut changed = false;
+        if self.config.telegram_token != token_opt {
+            self.config.telegram_token = token_opt;
+            changed = true;
+        }
+        if self.config.telegram_chat_id != chat_opt {
+            self.config.telegram_chat_id = chat_opt;
+            changed = true;
+        }
+        if changed {
+            self.config.save();
+        }
+        changed
+    }
+
+    fn start_telegram_test(&mut self) {
+        let lang = self.lang();
+        let s = lang.strings();
+        let token = self.telegram_token.trim().to_string();
+        let chat = self.telegram_chat_id.trim().to_string();
+        if token.is_empty() || chat.is_empty() {
+            self.telegram_status = Some((false, s.telegram_missing.to_string()));
+            return;
+        }
+        self.config.telegram_token = Some(token.clone());
+        self.config.telegram_chat_id = Some(chat.clone());
+        self.config.save();
+        let _ = std::fs::remove_file(telegram_test_path());
+        self.telegram_testing = true;
+        self.telegram_test_started = Some(Instant::now());
+        self.telegram_status = None;
+        #[cfg(target_os = "android")]
+        {
+            if !crate::android::test_telegram(&token, &chat) {
+                self.telegram_testing = false;
+                self.telegram_status = Some((false, s.telegram_failed.to_string()));
+            }
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            spawn_desktop_telegram_test(token, chat);
+        }
+    }
+
+    fn apply_import(&mut self, text: &str, waker: &Waker) {
+        let lang = self.lang();
+        match Config::parse_backup(text) {
+            Ok(config) => {
+                self.config = config;
+                self.config.save();
+                self.alerts = self.config.alerts.clone();
+                self.telegram_token = self.config.telegram_token.clone().unwrap_or_default();
+                self.telegram_chat_id = self.config.telegram_chat_id.clone().unwrap_or_default();
+                self.edit_alert = None;
+                self.trim_drag = None;
+                let msg = lang.strings().backup_imported.to_string();
+                self.backup_status = Some(msg.clone());
+                self.toast = Some(msg);
+                self.spawn_fetch(waker.clone(), true);
+                self.notify_widgets();
+            }
+            Err(error) => {
+                let msg = format!("{}: {error}", lang.strings().backup_import_failed);
+                self.backup_status = Some(msg);
+            }
+        }
+    }
+
+    fn poll_files(&mut self, waker: &Waker) {
+        self.alert_history = history::load_history();
+        self.runtime_state = history::load_state();
+
+        if self.telegram_testing
+            && self
+                .telegram_test_started
+                .map_or(true, |t| t.elapsed() >= TELEGRAM_TIMEOUT)
+        {
+            self.telegram_testing = false;
+            let lang = self.lang();
+            self.telegram_status = Some((false, lang.strings().telegram_failed.to_string()));
+        }
+
+        let test_path = telegram_test_path();
+        if test_path.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&test_path) {
+                let _ = std::fs::remove_file(&test_path);
+                if let Ok(result) = serde_json::from_str::<TelegramTestResult>(&text) {
+                    let lang = self.lang();
+                    let s = lang.strings();
+                    self.telegram_testing = false;
+                    let message = if result.ok {
+                        s.telegram_ok.to_string()
+                    } else if result.message.trim().is_empty() {
+                        s.telegram_failed.to_string()
+                    } else {
+                        format!("{}: {}", s.telegram_failed, result.message.trim())
+                    };
+                    self.telegram_status = Some((result.ok, message.clone()));
+                    self.toast = Some(message);
+                }
+            }
+        }
+
+        let pending = import_pending_path();
+        if pending.is_file() {
+            let text = std::fs::read_to_string(&pending).ok();
+            let _ = std::fs::remove_file(&pending);
+            if let Some(text) = text {
+                self.apply_import(&text, waker);
+            }
+        }
+    }
+
     fn ui_pass(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
 
         if !self.started {
             self.started = true;
             self.config = Config::load();
+            // Persist migrated ids/edit stamps before Java reads the config file.
+            self.config.save();
             self.alerts = self.config.alerts.clone();
+            self.telegram_token = self.config.telegram_token.clone().unwrap_or_default();
+            self.telegram_chat_id = self.config.telegram_chat_id.clone().unwrap_or_default();
+            self.alert_history = history::load_history();
+            self.runtime_state = history::load_state();
             if let Some((cached, stale)) = biquote::load_symbol_cache() {
                 let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                 s.catalogue = cached;
@@ -362,6 +618,7 @@ impl AppState {
             self.ringtone_meta = config::load_ringtone_meta();
             self.ringtone_key = ringtone_key_of(&self.ringtone_meta);
             self.ringtone_checked = Some(Instant::now());
+            self.file_checked = Some(Instant::now());
             self.request_waveform_if_needed();
             self.spawn_catalogue_refresh(waker.clone(), false);
             self.spawn_fetch(waker.clone(), true);
@@ -390,6 +647,11 @@ impl AppState {
             self.request_waveform_if_needed();
         }
 
+        if self.file_checked.map_or(true, |t| t.elapsed() >= FILE_POLL) {
+            self.file_checked = Some(Instant::now());
+            self.poll_files(&waker);
+        }
+
         #[cfg(not(target_os = "android"))]
         if self.desktop_pick_pending {
             let outcome = ui.file_dialog_outcome("ringtone-pick").map(|outcome| match outcome {
@@ -398,13 +660,65 @@ impl AppState {
             });
             if let Some(chosen) = outcome {
                 self.desktop_pick_pending = false;
+                let lang = self.lang();
                 if let Some(src) = chosen.and_then(|paths| paths.into_iter().next()) {
                     match config::import_ringtone(&src) {
                         Some(meta) => {
                             self.ringtone_meta = Some(meta);
-                            self.toast = Some("Ringtone attached".to_string());
+                            self.toast = Some(lang.strings().ringtone_attached.to_string());
                         }
-                        None => self.toast = Some("Could not copy the chosen audio file".to_string()),
+                        None => {
+                            self.toast = Some(lang.strings().ringtone_copy_failed.to_string())
+                        }
+                    }
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "android"))]
+        if self.desktop_save_pending {
+            let outcome = ui.file_dialog_outcome("backup-save").map(|outcome| match outcome {
+                FileDialogOutcome::Chosen(paths) => Some(paths.to_vec()),
+                _ => None,
+            });
+            if let Some(chosen) = outcome {
+                self.desktop_save_pending = false;
+                let lang = self.lang();
+                if let Some(path) = chosen.and_then(|paths| paths.into_iter().next()) {
+                    let json = self.config.to_backup_json();
+                    match std::fs::write(&path, json) {
+                        Ok(()) => {
+                            let msg = lang.strings().backup_exported.to_string();
+                            self.backup_status = Some(msg.clone());
+                            self.toast = Some(msg);
+                        }
+                        Err(error) => {
+                            let msg = format!("{}: {error}", lang.strings().backup_save_failed);
+                            self.backup_status = Some(msg.clone());
+                            self.toast = Some(msg);
+                        }
+                    }
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "android"))]
+        if self.desktop_open_pending {
+            let outcome = ui.file_dialog_outcome("backup-open").map(|outcome| match outcome {
+                FileDialogOutcome::Chosen(paths) => Some(paths.to_vec()),
+                _ => None,
+            });
+            if let Some(chosen) = outcome {
+                self.desktop_open_pending = false;
+                if let Some(path) = chosen.and_then(|paths| paths.into_iter().next()) {
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => self.apply_import(&text, &waker),
+                        Err(error) => {
+                            let lang = self.lang();
+                            let msg =
+                                format!("{}: {error}", lang.strings().backup_import_failed);
+                            self.backup_status = Some(msg);
+                        }
                     }
                 }
             }
@@ -431,7 +745,7 @@ impl AppState {
         self.main_view(ui, &quotes, &history, loading, error, &waker);
 
         self.detail_drawer(ui, &quotes, &waker);
-        self.add_alert_drawer(ui);
+        self.add_alert_drawer(ui, &quotes);
         self.add_pair_drawer(ui, &waker);
         self.settings_drawer(ui);
         self.remove_pair_dialog(ui, &waker);
@@ -440,10 +754,12 @@ impl AppState {
             ui.toast(msg).success();
         }
 
-        // Periodic refresh (every 15 seconds)
+        // Adaptive periodic refresh
+        let alert_count = self.alerts.len();
         let should_refresh = {
             let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            !s.loading && s.last_fetch.map_or(true, |t| t.elapsed() > QUOTE_REFRESH)
+            let interval = poll_interval(&s.quotes, alert_count);
+            !s.loading && s.last_fetch.map_or(true, |t| t.elapsed() > interval)
         };
         if should_refresh {
             self.spawn_fetch(waker, false);
@@ -452,9 +768,11 @@ impl AppState {
 
     fn update_pass(&mut self, app: &mut AppControl<'_>) {
         let waker = app.waker();
+        let alert_count = self.alerts.len();
         let should_refresh = {
             let s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            !s.loading && s.last_fetch.map_or(true, |t| t.elapsed() > QUOTE_REFRESH)
+            let interval = poll_interval(&s.quotes, alert_count);
+            !s.loading && s.last_fetch.map_or(true, |t| t.elapsed() > interval)
         };
         if should_refresh {
             self.spawn_fetch(waker, false);
@@ -470,6 +788,8 @@ impl AppState {
         error: Option<String>,
         waker: &Waker,
     ) {
+        let lang = self.lang();
+        let s = lang.strings();
         let theme = ui.theme();
         let is_dark = theme.is_dark();
         let alert_count = self.alerts.len();
@@ -480,33 +800,38 @@ impl AppState {
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.column().gap(2).children(|ui| {
                         ui.text("Rust Market").text_size(22).font_bold();
-                        ui.text("Live quotes & price alerts").text_sm().muted();
+                        ui.text(s.app_subtitle).text_sm().muted();
                     });
                     ui.spacer();
-                    if ui.button("Refresh").icon(IconName::Refresh).icon_only().ghost().clicked() {
+                    if ui.button(s.refresh).icon(IconName::Refresh).icon_only().ghost().clicked() {
                         self.spawn_fetch(waker.clone(), true);
                     }
-                    if ui.button("Settings").icon(IconName::Settings).icon_only().ghost().clicked() {
+                    if ui.button(s.settings).icon(IconName::Settings).icon_only().ghost().clicked() {
                         ui.open_dialog("settings");
                     }
                     let theme_icon = if is_dark { IconName::Sun } else { IconName::Moon };
-                    if ui.button("Theme").icon(theme_icon).icon_only().ghost().clicked() {
+                    if ui.button(s.theme).icon(theme_icon).icon_only().ghost().clicked() {
                         let next = if is_dark { Appearance::Light } else { Appearance::Dark };
                         ui.set_appearance(next);
                     }
                 });
 
                 // Section picker
-                ui.segmented(&mut self.tab).w_fill().aria_label("Sections").children(|group| {
-                    group.item(Tab::Market, "Market");
-                    let alerts = group.item(Tab::Alerts, "Alerts");
+                ui.segmented(&mut self.tab).w_fill().aria_label(s.sections).children(|group| {
+                    group.item(Tab::Market, s.market);
+                    let alerts = group.item(Tab::Alerts, s.alerts);
                     if alert_count > 0 {
                         alerts.badge(alert_count);
                     }
                 });
 
                 if let Some(err) = error {
-                    ui.alert(format!("Failed to fetch quotes: {err}")).danger();
+                    let message = if err == "unexpected error" {
+                        format!("{}: {}", s.fetch_failed, s.unexpected_error)
+                    } else {
+                        format!("{}: {err}", s.fetch_failed)
+                    };
+                    ui.alert(message).danger();
                 }
 
                 match self.tab {
@@ -525,6 +850,8 @@ impl AppState {
         loading: bool,
         waker: &Waker,
     ) {
+        let lang = self.lang();
+        let s = lang.strings();
         let mut open_detail: Option<String> = None;
         let mut add_alert_for: Option<String> = None;
         let mut remove_code: Option<String> = None;
@@ -549,11 +876,11 @@ impl AppState {
             // Watchlist search and add-pair entry point
             ui.row().w_fill().items_center().gap(8).children(|ui| {
                 ui.text_input(&mut self.search)
-                    .placeholder("Search watchlist")
+                    .placeholder(s.search_watchlist)
                     .icon(IconName::Search)
                     .clearable()
                     .w_fill();
-                if ui.button("Add pair").icon(IconName::Plus).outline().clicked() {
+                if ui.button(s.add_pair).icon(IconName::Plus).outline().clicked() {
                     open_add_pair = true;
                 }
             });
@@ -569,11 +896,9 @@ impl AppState {
                     .rounded(t.radius_lg)
                     .children(|ui| {
                         ui.icon(IconName::List).size(28).text_color(t.muted_foreground);
-                        ui.text("Your watchlist is empty").font_semibold();
-                        ui.text("Add pairs from the biquote catalogue to start tracking prices.")
-                            .text_sm()
-                            .muted();
-                        if ui.button("Add pair").icon(IconName::Plus).primary().clicked() {
+                        ui.text(s.empty_watchlist_title).font_semibold();
+                        ui.text(s.empty_watchlist_body).text_sm().muted();
+                        if ui.button(s.add_pair).icon(IconName::Plus).primary().clicked() {
                             open_add_pair = true;
                         }
                     });
@@ -588,10 +913,9 @@ impl AppState {
                     .rounded(t.radius_lg)
                     .children(|ui| {
                         ui.icon(IconName::Search).size(24).text_color(t.muted_foreground);
-                        ui.text(format!("No pairs match \"{}\"", self.search.trim())).font_semibold();
-                        ui.text("Try another symbol or add a new pair to your watchlist.")
-                            .text_sm()
-                            .muted();
+                        ui.text(format!("{} \"{}\"", s.no_pairs_match, self.search.trim()))
+                            .font_semibold();
+                        ui.text(s.no_pairs_match_body).text_sm().muted();
                     });
             }
 
@@ -625,13 +949,13 @@ impl AppState {
                         ui.spacer();
                         if let Some(q) = quote {
                             if q.is_live() {
-                                ui.badge("LIVE").success();
+                                ui.badge(s.badge_live).success();
                             } else {
-                                ui.badge("CLOSED");
+                                ui.badge(s.badge_closed);
                             }
                         }
                         if ui
-                            .button("Remove from watchlist")
+                            .button(s.remove_from_watchlist)
                             .icon(IconName::Close)
                             .icon_only()
                             .ghost()
@@ -643,7 +967,10 @@ impl AppState {
                     });
 
                     // Price, bid/ask and daily change
-                    let change = quote.map(|q| q.day_diff_percent).filter(|p| p.is_finite()).unwrap_or(0.0);
+                    let change = quote
+                        .map(|q| q.day_diff_percent)
+                        .filter(|p| p.is_finite())
+                        .unwrap_or(0.0);
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
                         ui.column().gap(2).children(|ui| {
                             let price_text = quote
@@ -651,11 +978,12 @@ impl AppState {
                                 .unwrap_or_else(|| "—".to_string());
                             ui.text(price_text).text_size(24).font_bold().tabular_nums(true).mono();
                             if let Some(q) = quote {
-                                ui.text(format!(
-                                    "Bid {}  Ask {}",
-                                    chart::format_price(q.bid, view.decimals),
-                                    chart::format_price(q.ask, view.decimals)
-                                ))
+                                ui.text(s.bid_ask.replacen(
+                                    "{}",
+                                    &chart::format_price(q.bid, view.decimals),
+                                    1,
+                                )
+                                .replacen("{}", &chart::format_price(q.ask, view.decimals), 1))
                                 .text_size(10)
                                 .muted()
                                 .tabular_nums(true);
@@ -685,16 +1013,18 @@ impl AppState {
                         }
                         _ => {
                             ui.row().w_fill().h(72).center().children(|ui| {
-                                ui.text("Chart unavailable").text_sm().muted();
+                                ui.text(s.chart_unavailable).text_sm().muted();
                             });
                         }
                     }
 
                     // Footer: range caption and alert shortcut
                     ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text(format!("1H · {} candles", HISTORY_BARS)).text_size(10).muted();
+                        ui.text(s.candles_caption.replacen("{}", &HISTORY_BARS.to_string(), 1))
+                            .text_size(10)
+                            .muted();
                         ui.spacer();
-                        if ui.button("Alert").icon(IconName::Bell).small().outline().clicked() {
+                        if ui.button(s.alert_button).icon(IconName::Bell).small().outline().clicked() {
                             alert_clicked = true;
                         }
                     });
@@ -728,18 +1058,21 @@ impl AppState {
     }
 
     fn alerts_tab(&mut self, ui: &mut Ui<'_>, quotes: &HashMap<String, Quote>) {
+        let lang = self.lang();
+        let s = lang.strings();
         let mut remove_idx: Option<usize> = None;
+        let mut edit_idx: Option<usize> = None;
         let mut open_add = false;
+        let mut clear_history = false;
         let t = ui.theme();
         let catalogue = &self.catalogue;
+        let now = config::now_ms();
 
         ui.column().w_fill().gap(10).children(|ui| {
             ui.row().w_fill().items_center().children(|ui| {
-                let count = self.alerts.len();
-                let label = if count == 1 { "1 alert".to_string() } else { format!("{count} alerts") };
-                ui.text(label).font_semibold();
+                ui.text(lang.alert_count(self.alerts.len())).font_semibold();
                 ui.spacer();
-                if ui.button("Add Alert").icon(IconName::Plus).primary().small().clicked() {
+                if ui.button(s.add_alert).icon(IconName::Plus).primary().small().clicked() {
                     open_add = true;
                 }
             });
@@ -755,11 +1088,9 @@ impl AppState {
                     .rounded(t.radius_lg)
                     .children(|ui| {
                         ui.icon(IconName::Bell).size(28).text_color(t.muted_foreground);
-                        ui.text("No price alerts yet").font_semibold();
-                        ui.text("Tap the bell on a market card, or create one here.")
-                            .text_sm()
-                            .muted();
-                        if ui.button("Create Alert").icon(IconName::Plus).primary().clicked() {
+                        ui.text(s.no_alerts_title).font_semibold();
+                        ui.text(s.no_alerts_body).text_sm().muted();
+                        if ui.button(s.create_alert).icon(IconName::Plus).primary().clicked() {
                             open_add = true;
                         }
                     });
@@ -767,6 +1098,19 @@ impl AppState {
                 for (i, alert) in self.alerts.iter().enumerate() {
                     let view = symbol_view(&alert.symbol, catalogue);
                     let decimals = alert_decimals(alert, catalogue);
+                    let key = alert.key();
+                    let snoozed = self.runtime_state.snoozed_minutes(&key, now);
+                    let fired_once = self.runtime_state.is_fired_once(&key);
+                    let cond_str = match alert.condition {
+                        ConfigCondition::Above => s.above,
+                        ConfigCondition::Below => s.below,
+                    };
+                    let target = match alert.kind {
+                        AlertKind::Price => chart::format_price(alert.price, decimals),
+                        AlertKind::Percent => {
+                            format!("{:.2}%", alert.price)
+                        }
+                    };
                     ui.column()
                         .w_fill()
                         .p(12)
@@ -775,24 +1119,52 @@ impl AppState {
                         .border(1, t.border)
                         .rounded(t.radius_lg)
                         .children(|ui| {
-                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
                                 ui.text(alert.symbol.as_str()).font_bold();
-                                ui.text(format!(
-                                    "{} {}",
-                                    alert.condition,
-                                    chart::format_price(alert.price, decimals)
-                                ))
-                                .text_sm()
-                                .mono()
-                                .muted();
+                                ui.text(format!("{cond_str} {target}")).text_sm().mono().muted();
                                 ui.spacer();
-                                if alert.triggered {
-                                    ui.badge("Triggered").success();
+                                if alert.kind == AlertKind::Percent {
+                                    ui.badge(s.percent_badge);
+                                }
+                                if alert.once {
+                                    ui.badge(s.once_badge);
+                                }
+                                if let Some(mins) = snoozed {
+                                    ui.badge(lang.snoozed_label(mins)).warning();
+                                } else if alert.triggered || fired_once {
+                                    ui.badge(s.triggered_badge).success();
                                 } else {
-                                    ui.badge("Watching").warning();
+                                    ui.badge(s.watching_badge).warning();
+                                }
+                            });
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                let subtitle = match alert.kind {
+                                    AlertKind::Price => format!("{} · {}", view.code, view.name),
+                                    AlertKind::Percent => format!(
+                                        "{} · {} · {}",
+                                        view.code,
+                                        view.name,
+                                        s.baseline_label.replacen(
+                                            "{}",
+                                            &chart::format_price(alert.baseline, decimals),
+                                            1
+                                        )
+                                    ),
+                                };
+                                ui.text(subtitle).text_size(10).muted();
+                                ui.spacer();
+                                if ui
+                                    .button(s.edit)
+                                    .icon(IconName::Edit)
+                                    .icon_only()
+                                    .ghost()
+                                    .small()
+                                    .clicked()
+                                {
+                                    edit_idx = Some(i);
                                 }
                                 if ui
-                                    .button("Delete")
+                                    .button(s.delete)
                                     .icon(IconName::Trash)
                                     .icon_only()
                                     .ghost()
@@ -803,7 +1175,68 @@ impl AppState {
                                     remove_idx = Some(i);
                                 }
                             });
-                            ui.text(format!("{} · {}", view.code, view.name)).text_size(10).muted();
+                        });
+                }
+            }
+
+            // Trigger history (written by AlertService on Android, by check_alerts on desktop).
+            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                ui.icon(IconName::History).size(14).text_color(t.muted_foreground);
+                ui.text(s.history_title).font_semibold();
+                ui.spacer();
+                if !self.alert_history.is_empty()
+                    && ui.button(s.clear_history).ghost().small().clicked()
+                {
+                    clear_history = true;
+                }
+            });
+            if self.alert_history.is_empty() {
+                ui.text(s.history_empty).text_sm().muted();
+            } else {
+                let entries: Vec<&AlertHistoryEntry> =
+                    self.alert_history.iter().rev().take(8).collect();
+                for entry in entries {
+                    let decimals = symbol_view(&entry.symbol, catalogue).decimals;
+                    let cond_str = match entry.condition {
+                        ConfigCondition::Above => s.above,
+                        ConfigCondition::Below => s.below,
+                    };
+                    let target = match entry.kind {
+                        AlertKind::Price => chart::format_price(entry.target, decimals),
+                        AlertKind::Percent => format!("{:.2}%", entry.target),
+                    };
+                    let timestamp = history::format_timestamp(entry.timestamp);
+                    ui.column()
+                        .w_fill()
+                        .p(10)
+                        .gap(2)
+                        .bg(t.surface)
+                        .border(1, t.border)
+                        .rounded(t.radius)
+                        .children(|ui| {
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.text(entry.symbol.as_str()).text_sm().font_semibold();
+                                ui.text(format!("{cond_str} {target}"))
+                                    .text_size(10)
+                                    .mono()
+                                    .muted();
+                                ui.spacer();
+                                ui.text(timestamp).text_size(10).muted();
+                            });
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.text(format!(
+                                    "{} {}",
+                                    s.history_fired,
+                                    chart::format_price(entry.trigger_price, decimals)
+                                ))
+                                .text_size(10)
+                                .muted()
+                                .tabular_nums(true);
+                                ui.spacer();
+                                if !entry.message.is_empty() {
+                                    ui.text(ellipsize(&entry.message, 36)).text_size(10).muted();
+                                }
+                            });
                         });
                 }
             }
@@ -812,14 +1245,25 @@ impl AppState {
         if open_add {
             self.open_default_alert(quotes, ui);
         }
+        if let Some(i) = edit_idx {
+            self.open_edit_alert(i, quotes, ui);
+        }
 
         if let Some(i) = remove_idx {
             if i < self.alerts.len() {
                 self.alerts.remove(i);
                 self.config.alerts = self.alerts.clone();
                 self.config.save();
-                self.toast = Some("Alert removed".to_string());
+                self.notify_widgets();
+                self.toast = Some(s.toast_alert_removed.to_string());
+                if self.edit_alert == Some(i) {
+                    self.edit_alert = None;
+                }
             }
+        }
+        if clear_history {
+            history::clear_history();
+            self.alert_history.clear();
         }
     }
 
@@ -827,23 +1271,25 @@ impl AppState {
         let Some(code) = self.detail_symbol.clone() else {
             return;
         };
-        let view = symbol_view(&code, &self.catalogue);
+        let lang = self.lang();
+        let s = lang.strings();
+        let sym = symbol_view(&code, &self.catalogue);
         let t = ui.theme();
         let mut requested_interval: Option<Interval> = None;
         let mut open_alert = false;
         let mut open_chart_alert: Option<f64> = None;
 
         ui.drawer("detail")
-            .title(format!("{} · {}", view.code, view.name))
+            .title(format!("{} · {}", sym.code, sym.name))
             .children(|ui| {
                 let detail = { self.shared.lock().unwrap_or_else(|e| e.into_inner()).detail.clone() };
-                let quote = quotes.get(&view.code);
+                let quote = quotes.get(&sym.code);
 
                 // Price header
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
                     ui.text(
                         quote
-                            .map(|q| chart::format_price(q.mid, view.decimals))
+                            .map(|q| chart::format_price(q.mid, sym.decimals))
                             .unwrap_or_else(|| "—".to_string()),
                     )
                     .text_size(28)
@@ -862,9 +1308,9 @@ impl AppState {
                             badge.danger();
                         }
                         if q.is_live() {
-                            ui.badge("LIVE").success();
+                            ui.badge(s.badge_live).success();
                         } else {
-                            ui.badge("CLOSED");
+                            ui.badge(s.badge_closed);
                         }
                     }
                 });
@@ -873,10 +1319,10 @@ impl AppState {
                 if let Some(q) = quote {
                     ui.grid(140).w_fill().gap(8).children(|ui| {
                         let stats = [
-                            ("Day High", chart::format_price(q.high, view.decimals)),
-                            ("Day Low", chart::format_price(q.low, view.decimals)),
-                            ("Bid", chart::format_price(q.bid, view.decimals)),
-                            ("Ask", chart::format_price(q.ask, view.decimals)),
+                            (s.day_high, chart::format_price(q.high, sym.decimals)),
+                            (s.day_low, chart::format_price(q.low, sym.decimals)),
+                            (s.bid, chart::format_price(q.bid, sym.decimals)),
+                            (s.ask, chart::format_price(q.ask, sym.decimals)),
                         ];
                         for (label, value) in stats {
                             ui.column()
@@ -897,7 +1343,7 @@ impl AppState {
                 let changed = ui
                     .segmented(&mut self.detail_interval)
                     .w_fill()
-                    .aria_label("Chart interval")
+                    .aria_label(s.chart_interval_aria)
                     .children(|group| {
                         for interval in Interval::ALL {
                             group.item(interval, interval.label());
@@ -910,11 +1356,11 @@ impl AppState {
                 // Chart style picker (area line or candlesticks)
                 let mut chart_style = self.config.chart_style;
                 ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text("Chart style").text_sm().muted();
+                    ui.text(s.chart_style).text_sm().muted();
                     ui.spacer();
-                    ui.segmented(&mut chart_style).aria_label("Chart style").children(|group| {
-                        group.item(ChartStyle::Area, "Area");
-                        group.item(ChartStyle::Candles, "Candles");
+                    ui.segmented(&mut chart_style).aria_label(s.chart_style).children(|group| {
+                        group.item(ChartStyle::Area, s.style_area);
+                        group.item(ChartStyle::Candles, s.style_candles);
                     });
                 });
                 if chart_style != self.config.chart_style {
@@ -922,39 +1368,141 @@ impl AppState {
                     self.config.save();
                 }
 
+                // Indicator toggles
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    let ma_clicked = {
+                        if self.config.chart_ma {
+                            ui.button(s.ma_toggle).small().primary().clicked()
+                        } else {
+                            ui.button(s.ma_toggle).small().outline().clicked()
+                        }
+                    };
+                    if ma_clicked {
+                        self.config.chart_ma = !self.config.chart_ma;
+                        self.config.save();
+                    }
+                    let rsi_clicked = {
+                        if self.config.chart_rsi {
+                            ui.button(s.rsi_toggle).small().primary().clicked()
+                        } else {
+                            ui.button(s.rsi_toggle).small().outline().clicked()
+                        }
+                    };
+                    if rsi_clicked {
+                        self.config.chart_rsi = !self.config.chart_rsi;
+                        self.config.save();
+                    }
+                    ui.spacer();
+                    ui.text(format!("{} · {}", code, s.chart_hint))
+                        .text_size(10)
+                        .muted();
+                });
+
                 // Chart
                 match &detail {
                     Some(d) if d.symbol == code && d.interval == self.detail_interval => {
                         if d.bars.len() >= 2 {
                             let bars = &d.bars;
+                            let total = bars.len();
                             let intraday = d.interval.intraday();
-                            let mark = self.crosshair;
-                            let style = self.config.chart_style;
+                            let stored = if self.chart_view_count == 0 {
+                                View::full(total)
+                            } else {
+                                View {
+                                    start: self.chart_view_start,
+                                    count: self.chart_view_count,
+                                }
+                            };
+                            let mut chart_view = stored.clamped(total);
+                            let opts = ChartOptions {
+                                decimals: sym.decimals,
+                                intraday,
+                                crosshair: self.crosshair,
+                                style: self.config.chart_style,
+                                view: chart_view,
+                                indicators: Indicators {
+                                    ma: self.config.chart_ma,
+                                    rsi: self.config.chart_rsi,
+                                },
+                            };
+                            let height = if self.config.chart_rsi {
+                                240.0 + chart::RSI_HEIGHT + 8.0
+                            } else {
+                                240.0
+                            };
                             let resp = ui
-                                .canvas(Sizing::FILL, 220)
+                                .canvas(Sizing::FILL, height)
                                 .track_pointer()
-                                .aria_label("Price chart. Drag to move the crosshair, tap + to set an alert at that price.")
-                                .paint(|p| {
-                                    chart::price_chart(p, bars, view.decimals, intraday, mark, style)
-                                });
+                                .aria_label(s.chart_aria)
+                                .paint(|p| chart::price_chart(p, bars, &opts));
                             ui.grab(&resp);
                             let rect = resp.rect();
-                            if let Some((px, py)) = ui.pointer() {
-                                let lx = px - rect.x;
-                                let ly = py - rect.y;
+                            if let Some(pinch) = ui.pinch_on(&resp) {
+                                let frac = chart::plot_fraction(rect.w, pinch.center.0);
+                                let zoomed =
+                                    chart::zoom_view(chart_view, total, pinch.factor, frac);
+                                chart_view = zoomed.clamped(total);
+                                self.chart_view_start = chart_view.start;
+                                self.chart_view_count =
+                                    if chart_view.count >= total { 0 } else { chart_view.count };
+                                ui.request_repaint();
+                            }
+                            let opts_now = ChartOptions { view: chart_view, ..opts };
+                            let pointer_local =
+                                ui.pointer().map(|(px, py)| (px - rect.x, py - rect.y));
+                            if self.chart_pan_mode {
+                                if resp.pressed() {
+                                    if let Some((lx, _)) = pointer_local {
+                                        if self.chart_pan.is_none() {
+                                            self.chart_pan =
+                                                Some((lx, chart_view.start, chart_view.count));
+                                        }
+                                        if let Some((origin_x, ostart, ocount)) = self.chart_pan {
+                                            let plot_w = (rect.w - 2.0 - 88.0).max(1.0);
+                                            let delta = -(((lx - origin_x) / plot_w)
+                                                * ocount as f32)
+                                                .round() as i64;
+                                            let base =
+                                                View { start: ostart, count: ocount }.clamped(total);
+                                            let moved = chart::pan_view(base, total, delta);
+                                            chart_view = moved;
+                                            self.chart_view_start = moved.start;
+                                            self.chart_view_count = if moved.count >= total {
+                                                0
+                                            } else {
+                                                moved.count
+                                            };
+                                        }
+                                    }
+                                } else {
+                                    self.chart_pan = None;
+                                }
+                            } else if let Some((lx, ly)) = pointer_local {
                                 if lx >= 0.0 && ly >= 0.0 && lx <= rect.w && ly <= rect.h {
                                     let on_plus = self.crosshair.is_some_and(|m| {
-                                        chart::hits_plus(rect.w, rect.h, bars, m.price, lx, ly, style)
+                                        chart::hits_plus(
+                                            rect.w,
+                                            rect.h,
+                                            bars,
+                                            m.price,
+                                            lx,
+                                            ly,
+                                            &opts_now,
+                                        )
                                     });
                                     if resp.clicked() && on_plus {
-                                        open_chart_alert =
-                                            self.crosshair.map(|m| m.price);
+                                        open_chart_alert = self.crosshair.map(|m| m.price);
                                     } else if !on_plus
                                         && (resp.pressed() || resp.hovered() || resp.clicked())
                                     {
-                                        if let Some(hit) =
-                                            chart::hit_test(rect.w, rect.h, bars, lx, ly, style)
-                                        {
+                                        if let Some(hit) = chart::hit_test(
+                                            rect.w,
+                                            rect.h,
+                                            bars,
+                                            lx,
+                                            ly,
+                                            &opts_now,
+                                        ) {
                                             if self.crosshair != Some(hit) {
                                                 self.crosshair = Some(hit);
                                                 ui.request_repaint();
@@ -963,10 +1511,104 @@ impl AppState {
                                     }
                                 }
                             }
+
+                            // Zoom + pan controls
+                            let mut next_view: Option<View> = None;
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                if ui
+                                    .button(s.zoom_in)
+                                    .icon(IconName::ZoomIn)
+                                    .icon_only()
+                                    .small()
+                                    .outline()
+                                    .clicked()
+                                {
+                                    next_view =
+                                        Some(chart::zoom_view(chart_view, total, 1.5, 0.5));
+                                }
+                                if ui
+                                    .button(s.zoom_out)
+                                    .icon(IconName::ZoomOut)
+                                    .icon_only()
+                                    .small()
+                                    .outline()
+                                    .clicked()
+                                {
+                                    next_view = Some(chart::zoom_view(
+                                        chart_view,
+                                        total,
+                                        1.0 / 1.5,
+                                        0.5,
+                                    ));
+                                }
+                                if ui
+                                    .button(s.reset_zoom)
+                                    .icon(IconName::RotateCcw)
+                                    .icon_only()
+                                    .small()
+                                    .outline()
+                                    .clicked()
+                                {
+                                    next_view = Some(View::full(total));
+                                }
+                                ui.spacer();
+                                let pan_clicked = {
+                                    if self.chart_pan_mode {
+                                        ui.button(s.pan_toggle)
+                                            .icon(IconName::ArrowLeftRight)
+                                            .small()
+                                            .primary()
+                                            .clicked()
+                                    } else {
+                                        ui.button(s.pan_toggle)
+                                            .icon(IconName::ArrowLeftRight)
+                                            .small()
+                                            .outline()
+                                            .clicked()
+                                    }
+                                };
+                                if pan_clicked {
+                                    self.chart_pan_mode = !self.chart_pan_mode;
+                                    self.chart_pan = None;
+                                }
+                                if chart_view.zoomed(total) {
+                                    let step = (chart_view.count / 4).max(1) as i64;
+                                    if ui
+                                        .button("Previous")
+                                        .icon(IconName::ChevronLeft)
+                                        .icon_only()
+                                        .small()
+                                        .ghost()
+                                        .clicked()
+                                    {
+                                        next_view =
+                                            Some(chart::pan_view(chart_view, total, -step));
+                                    }
+                                    if ui
+                                        .button("Next")
+                                        .icon(IconName::ChevronRight)
+                                        .icon_only()
+                                        .small()
+                                        .ghost()
+                                        .clicked()
+                                    {
+                                        next_view =
+                                            Some(chart::pan_view(chart_view, total, step));
+                                    }
+                                }
+                            });
+                            if let Some(nv) = next_view {
+                                let clamped = nv.clamped(total);
+                                self.chart_view_start = clamped.start;
+                                self.chart_view_count =
+                                    if clamped.count >= total { 0 } else { clamped.count };
+                                ui.request_repaint();
+                            }
+
                             if d.loading {
                                 ui.row().w_fill().gap(6).items_center().children(|ui| {
                                     ui.spinner().size(12);
-                                    ui.text("Updating…").text_size(10).muted();
+                                    ui.text(s.updating).text_size(10).muted();
                                 });
                             }
                         } else if d.loading {
@@ -974,10 +1616,10 @@ impl AppState {
                                 ui.spinner();
                             });
                         } else if let Some(err) = &d.error {
-                            ui.alert(err.clone()).danger();
+                            ui.alert(format!("{}: {err}", s.chart_fetch_failed)).danger();
                         } else {
                             ui.column().w_fill().h(220).center().children(|ui| {
-                                ui.text("No chart data").muted();
+                                ui.text(s.no_chart_data).muted();
                             });
                         }
                     }
@@ -992,35 +1634,48 @@ impl AppState {
                     if d.symbol == code && d.interval == self.detail_interval {
                         if let Some(err) = &d.error {
                             if d.bars.len() >= 2 {
-                                ui.text(err.clone()).text_sm().text_color(t.danger);
+                                ui.text(format!("{}: {err}", s.chart_fetch_failed))
+                                    .text_sm()
+                                    .text_color(t.danger);
                             }
                         }
                         if d.bars.len() >= 2 {
                             let first = d.bars.first().map(|b| b.close).unwrap_or(0.0);
                             let last = d.bars.last().map(|b| b.close).unwrap_or(0.0);
-                            let change = if first != 0.0 { (last - first) / first * 100.0 } else { 0.0 };
+                            let change =
+                                if first != 0.0 { (last - first) / first * 100.0 } else { 0.0 };
                             ui.row().w_fill().items_center().children(|ui| {
                                 ui.text(format!(
                                     "{} · {} {} ({:+.2}%)",
                                     d.interval.label(),
                                     d.bars.len(),
-                                    if d.interval.intraday() { "candles" } else { "days" },
+                                    if d.interval.intraday() { s.candles_word } else { s.days_word },
                                     change
                                 ))
                                 .text_size(10)
                                 .muted();
                                 ui.spacer();
-                                ui.text(format!("Close {}", chart::format_price(last, view.decimals)))
-                                    .text_size(10)
-                                    .muted()
-                                    .tabular_nums(true);
+                                ui.text(format!(
+                                    "{} {}",
+                                    s.close_label,
+                                    chart::format_price(last, sym.decimals)
+                                ))
+                                .text_size(10)
+                                .muted()
+                                .tabular_nums(true);
                             });
                         }
                     }
                 }
 
                 ui.spacer();
-                if ui.button("Set price alert").icon(IconName::Bell).primary().w_fill().clicked() {
+                if ui
+                    .button(s.set_price_alert)
+                    .icon(IconName::Bell)
+                    .primary()
+                    .w_fill()
+                    .clicked()
+                {
                     open_alert = true;
                 }
             });
@@ -1028,6 +1683,10 @@ impl AppState {
         if let Some(interval) = requested_interval {
             self.detail_interval = interval;
             self.crosshair = None;
+            self.chart_view_start = 0;
+            self.chart_view_count = 0;
+            self.chart_pan_mode = false;
+            self.chart_pan = None;
             self.start_detail_fetch(code.clone(), interval, waker.clone());
         }
         if open_alert {
@@ -1040,12 +1699,24 @@ impl AppState {
         }
     }
 
-    fn add_alert_drawer(&mut self, ui: &mut Ui<'_>) {
+    fn alert_symbol_options(&self) -> Vec<String> {
+        let mut out = self.config.watchlist.clone();
+        for alert in &self.alerts {
+            if !out.contains(&alert.symbol) {
+                out.push(alert.symbol.clone());
+            }
+        }
+        out
+    }
+
+    fn add_alert_drawer(&mut self, ui: &mut Ui<'_>, quotes: &HashMap<String, Quote>) {
         let t = ui.theme();
+        let lang = self.lang();
+        let s = lang.strings();
         let mut close = false;
         let mut add = false;
-        let watchlist = self.config.watchlist.clone();
-        let options: Vec<(usize, String)> = watchlist
+        let symbols = self.alert_symbol_options();
+        let options: Vec<(usize, String)> = symbols
             .iter()
             .enumerate()
             .map(|(i, code)| {
@@ -1053,22 +1724,22 @@ impl AppState {
                 (i, format!("{} · {}", view.code, view.name))
             })
             .collect();
+        let editing = self.edit_alert.and_then(|i| self.alerts.get(i).map(|_| i));
 
         if options.is_empty() {
             ui.drawer("add-alert")
-                .title("New Price Alert")
+                .title(s.new_price_alert)
                 .children(|ui| {
-                    ui.text("Add a pair to your watchlist first, then set an alert for it.")
-                        .text_sm()
-                        .muted();
+                    ui.text(s.no_watchlist_alert).text_sm().muted();
                     ui.spacer();
-                    if ui.button("Close").ghost().w_fill().clicked() {
+                    if ui.button(s.close).ghost().w_fill().clicked() {
                         close = true;
                     }
                 });
             if close {
                 ui.close_dialog("add-alert");
             }
+            self.edit_alert = None;
             return;
         }
 
@@ -1077,69 +1748,234 @@ impl AppState {
         }
 
         ui.drawer("add-alert")
-            .title("New Price Alert")
-            .description("Get notified when the market crosses your level.")
+            .title(if editing.is_some() { s.edit_alert } else { s.new_price_alert })
+            .description(s.alert_drawer_desc)
             .children(|ui| {
-                ui.text("Market").text_sm().muted();
+                ui.text(s.market_label).text_sm().muted();
                 ui.select(&mut self.add_symbol, &options).w_fill();
+                if let Some(selected) = symbols.get(self.add_symbol) {
+                    if self.add_symbol_code != *selected {
+                        self.add_symbol_code = selected.clone();
+                        if self.add_kind == AlertKind::Percent {
+                            self.add_baseline =
+                                quotes.get(selected).map(|q| q.price()).unwrap_or(0.0);
+                        }
+                    }
+                }
+                let selected_code = symbols
+                    .get(self.add_symbol)
+                    .cloned()
+                    .unwrap_or_else(|| self.add_symbol_code.clone());
+                let decimals = symbol_view(&selected_code, &self.catalogue).decimals;
 
-                ui.text("Target price").text_sm().muted();
-                ui.text_input(&mut self.add_price).placeholder("e.g. 50000").w_fill();
+                ui.text(s.condition_label).text_sm().muted();
+                ui.segmented(&mut self.add_kind).w_fill().children(|group| {
+                    group.item(AlertKind::Price, s.kind_price);
+                    group.item(AlertKind::Percent, s.kind_percent);
+                });
 
-                ui.text("Condition").text_sm().muted();
+                match self.add_kind {
+                    AlertKind::Price => {
+                        ui.text(s.target_price).text_sm().muted();
+                        ui.text_input(&mut self.add_price)
+                            .placeholder(s.price_placeholder)
+                            .w_fill();
+                    }
+                    AlertKind::Percent => {
+                        ui.text(s.change_percent).text_sm().muted();
+                        ui.text_input(&mut self.add_price)
+                            .placeholder(s.percent_placeholder)
+                            .w_fill();
+                        let baseline_text = if self.add_baseline > 0.0 {
+                            chart::format_price(self.add_baseline, decimals)
+                        } else {
+                            "—".to_string()
+                        };
+                        ui.text(s.baseline_label.replacen("{}", &baseline_text, 1))
+                            .text_size(10)
+                            .muted();
+                    }
+                }
+
+                ui.text(s.condition_label).text_sm().muted();
                 ui.segmented(&mut self.add_condition).w_fill().children(|group| {
-                    group.item(ConfigCondition::Above, "Above");
-                    group.item(ConfigCondition::Below, "Below");
+                    group.item(ConfigCondition::Above, s.above);
+                    group.item(ConfigCondition::Below, s.below);
+                });
+
+                ui.text(s.trigger_label).text_sm().muted();
+                ui.segmented(&mut self.add_once).w_fill().children(|group| {
+                    group.item(false, s.repeat_label);
+                    group.item(true, s.once_label);
                 });
 
                 if let Some(err) = &self.add_error {
-                    ui.text(err).text_sm().text_color(t.danger);
+                    ui.text(err.as_str()).text_sm().text_color(t.danger);
                 }
 
                 ui.spacer();
                 ui.row().w_fill().gap(8).children(|ui| {
-                    if ui.button("Cancel").ghost().w_fill().clicked() {
+                    if ui.button(s.cancel).ghost().w_fill().clicked() {
                         close = true;
                     }
-                    if ui.button("Add Alert").icon(IconName::Plus).primary().w_fill().clicked() {
+                    if ui
+                        .button(if editing.is_some() { s.save_changes } else { s.add_alert_button })
+                        .icon(if editing.is_some() { IconName::Check } else { IconName::Plus })
+                        .primary()
+                        .w_fill()
+                        .clicked()
+                    {
                         add = true;
                     }
                 });
             });
 
-        if close {
+        // Reset the price draft when the kind changed via the segmented control.
+        if self.last_add_kind != self.add_kind {
+            self.last_add_kind = self.add_kind;
+            self.add_error = None;
+            match self.add_kind {
+                AlertKind::Percent => {
+                    self.add_price = "2".to_string();
+                    if self.add_baseline <= 0.0 {
+                        self.add_baseline = quotes
+                            .get(&self.add_symbol_code)
+                            .map(|q| q.price())
+                            .unwrap_or(0.0);
+                    }
+                }
+                AlertKind::Price => {
+                    let code = self.add_symbol_code.clone();
+                    let dec = symbol_view(&code, &self.catalogue).decimals;
+                    self.add_price = quotes
+                        .get(&code)
+                        .map(|q| format!("{:.*}", dec, q.mid))
+                        .unwrap_or_default();
+                }
+            }
+        }
+
+        let dismissed = ui.dialog_dismissed("add-alert");
+        if close || dismissed {
             ui.close_dialog("add-alert");
+            self.edit_alert = None;
+            self.add_error = None;
+            return;
         }
         if add {
+            let code = symbols
+                .get(self.add_symbol)
+                .cloned()
+                .unwrap_or_else(|| self.add_symbol_code.clone());
+            let view = symbol_view(&code, &self.catalogue);
             let parsed = self.add_price.trim().replace(',', ".").parse::<f64>();
-            match parsed {
-                Ok(price) if price > 0.0 && price.is_finite() => {
-                    let index = self.add_symbol.min(watchlist.len() - 1);
-                    let code = watchlist[index].clone();
-                    let view = symbol_view(&code, &self.catalogue);
-                    let cond = match self.add_condition {
-                        ConfigCondition::Above => Condition::Above,
-                        ConfigCondition::Below => Condition::Below,
-                    };
-                    self.add_alert(&code, price, cond, view.decimals);
-                    self.add_error = None;
-                    self.toast = Some(format!(
-                        "Alert set: {} {} {}",
-                        code,
-                        self.add_condition,
-                        chart::format_price(price, view.decimals)
-                    ));
-                    ui.close_dialog("add-alert");
-                }
-                _ => {
-                    self.add_error = Some("Enter a valid price.".to_string());
+            let cond = self.add_condition;
+            let cond_str = match cond {
+                ConfigCondition::Above => s.above,
+                ConfigCondition::Below => s.below,
+            };
+            let now = config::now_ms();
+            match self.add_kind {
+                AlertKind::Price => match parsed {
+                    Ok(price) if price > 0.0 && price.is_finite() => {
+                        if let Some(i) = editing.filter(|i| *i < self.alerts.len()) {
+                            let alert = &mut self.alerts[i];
+                            alert.symbol = code.clone();
+                            alert.kind = AlertKind::Price;
+                            alert.price = price;
+                            alert.condition = cond;
+                            alert.baseline = 0.0;
+                            alert.once = self.add_once;
+                            alert.decimals = Some(view.decimals);
+                            alert.bump(now);
+                        } else {
+                            let mut alert = ConfigAlert::new(code.clone(), price, cond);
+                            alert.id = self
+                                .alerts
+                                .iter()
+                                .map(|a| a.id)
+                                .max()
+                                .unwrap_or(0)
+                                + 1;
+                            alert.kind = AlertKind::Price;
+                            alert.once = self.add_once;
+                            alert.decimals = Some(view.decimals);
+                            alert.updated_at = now;
+                            self.alerts.push(alert);
+                        }
+                        self.finish_alert_save();
+                        self.toast = Some(lang.alert_set_toast(
+                            &code,
+                            cond_str,
+                            &chart::format_price(price, view.decimals),
+                        ));
+                        self.add_error = None;
+                        self.edit_alert = None;
+                        ui.close_dialog("add-alert");
+                    }
+                    _ => {
+                        self.add_error = Some(s.error_valid_price.to_string());
+                    }
+                },
+                AlertKind::Percent => {
+                    let baseline = self.add_baseline;
+                    match parsed {
+                        Ok(pct)
+                            if pct > 0.0 && pct <= MAX_PERCENT && pct.is_finite() && baseline > 0.0 && baseline.is_finite() =>
+                        {
+                            if let Some(i) = editing.filter(|i| *i < self.alerts.len()) {
+                                let alert = &mut self.alerts[i];
+                                alert.symbol = code.clone();
+                                alert.kind = AlertKind::Percent;
+                                alert.price = pct;
+                                alert.condition = cond;
+                                alert.baseline = baseline;
+                                alert.once = self.add_once;
+                                alert.decimals = Some(view.decimals);
+                                alert.bump(now);
+                            } else {
+                                let mut alert = ConfigAlert::new(code.clone(), pct, cond);
+                                alert.id = self
+                                    .alerts
+                                    .iter()
+                                    .map(|a| a.id)
+                                    .max()
+                                    .unwrap_or(0)
+                                    + 1;
+                                alert.kind = AlertKind::Percent;
+                                alert.baseline = baseline;
+                                alert.once = self.add_once;
+                                alert.decimals = Some(view.decimals);
+                                alert.updated_at = now;
+                                self.alerts.push(alert);
+                            }
+                            self.finish_alert_save();
+                            self.toast = Some(lang.alert_set_percent_toast(&code, cond_str, pct));
+                            self.add_error = None;
+                            self.edit_alert = None;
+                            ui.close_dialog("add-alert");
+                        }
+                        Ok(_) if baseline <= 0.0 || !baseline.is_finite() => {
+                            self.add_error = Some(s.error_no_baseline.to_string());
+                        }
+                        _ => {
+                            self.add_error = Some(s.error_valid_percent.to_string());
+                        }
+                    }
                 }
             }
         }
     }
 
+    fn finish_alert_save(&mut self) {
+        self.config.alerts = self.alerts.clone();
+        self.config.save();
+        self.notify_widgets();
+    }
+
     fn add_pair_drawer(&mut self, ui: &mut Ui<'_>, waker: &Waker) {
-        let t = ui.theme();
+        let lang = self.lang();
+        let s = lang.strings();
         let mut add_code: Option<String> = None;
         let mut close = false;
         let mut retry = false;
@@ -1151,17 +1987,18 @@ impl AppState {
         let notice = self.pair_notice.clone();
 
         ui.drawer("add-pair")
-            .title("Add Pair")
-            .description("Pick from the biquote catalogue or type any symbol code.")
+            .title(s.add_pair)
+            .description(s.add_pair_desc)
             .children(|ui| {
                 ui.text_input(&mut self.pair_query)
-                    .placeholder("Search symbol or name")
+                    .placeholder(s.search_symbol_name)
                     .icon(IconName::Search)
                     .clearable()
                     .w_fill();
 
                 if let Some(text) = &notice {
-                    ui.text(text.as_str()).text_sm().text_color(t.success);
+                    let pair_theme = ui.theme();
+                    ui.text(text.as_str()).text_sm().text_color(pair_theme.success);
                 }
 
                 let raw = self.pair_query.trim().to_string();
@@ -1174,10 +2011,10 @@ impl AppState {
                         .binary_search_by(|m| m.name.as_str().cmp(code.as_str()))
                         .is_ok();
                     if in_watchlist && query_upper == *code {
-                        ui.text(format!("{code} is already in your watchlist.")).text_sm().muted();
+                        ui.text(lang.already_in_watchlist(code)).text_sm().muted();
                     } else if !in_catalogue {
                         if ui
-                            .button(format!("Add {code} as custom symbol"))
+                            .button(lang.add_custom_symbol(code))
                             .icon(IconName::Plus)
                             .outline()
                             .w_fill()
@@ -1192,16 +2029,21 @@ impl AppState {
                     if catalogue_loading {
                         ui.row().w_fill().items_center().gap(8).p(12).children(|ui| {
                             ui.spinner().size(14);
-                            ui.text("Loading symbol catalogue…").text_sm().muted();
+                            ui.text(s.loading_catalogue).text_sm().muted();
                         });
                     } else {
-                        ui.alert(
-                            catalogue_error
-                                .clone()
-                                .unwrap_or_else(|| "Symbol catalogue is not available.".to_string()),
-                        )
-                        .danger();
-                        if ui.button("Retry").icon(IconName::Refresh).outline().small().clicked() {
+                        let message = catalogue_error
+                            .clone()
+                            .map(|err| {
+                                if err == "unexpected error" {
+                                    format!("{}: {}", s.catalogue_failed, s.unexpected_error)
+                                } else {
+                                    format!("{}: {err}", s.catalogue_failed)
+                                }
+                            })
+                            .unwrap_or_else(|| s.catalogue_unavailable.to_string());
+                        ui.alert(message).danger();
+                        if ui.button(s.retry).icon(IconName::Refresh).outline().small().clicked() {
                             retry = true;
                         }
                     }
@@ -1226,9 +2068,9 @@ impl AppState {
 
                     ui.row().w_fill().items_center().children(|ui| {
                         let caption = if query_upper.is_empty() {
-                            format!("{} symbols · {} in watchlist", catalogue.len(), watchlist.len())
+                            lang.symbols_caption(catalogue.len(), watchlist.len())
                         } else {
-                            format!("{} matches", results.len())
+                            lang.matches_caption(results.len())
                         };
                         ui.text(caption).text_size(10).muted();
                         ui.spacer();
@@ -1239,10 +2081,8 @@ impl AppState {
 
                     if results.is_empty() {
                         ui.column().w_fill().items_center().p(20).gap(4).children(|ui| {
-                            ui.text("No catalogue symbols match").text_sm().font_semibold();
-                            ui.text("Type a symbol code above to add it as a custom pair.")
-                                .text_size(10)
-                                .muted();
+                            ui.text(s.no_catalogue_matches).text_sm().font_semibold();
+                            ui.text(s.type_custom_hint).text_size(10).muted();
                         });
                     } else {
                         let row_count = results.len();
@@ -1266,20 +2106,23 @@ impl AppState {
                                         ui.column().w_fill().gap(1).children(|ui| {
                                             ui.text(meta.name.as_str()).text_sm().font_semibold();
                                             let kind = if meta.kind.is_empty() {
-                                                "Symbol"
+                                                s.symbol_word
                                             } else {
                                                 meta.kind.as_str()
                                             };
                                             let subtitle = if meta.description.is_empty()
                                                 || meta.description == meta.name
                                             {
-                                                format!("{kind} · {} digits", meta.digits)
+                                                format!(
+                                                    "{kind} · {} {}",
+                                                    meta.digits, s.digits_word
+                                                )
                                             } else {
                                                 format!("{} · {kind}", meta.description)
                                             };
                                             ui.text(ellipsize(&subtitle, 46)).text_size(10).muted();
                                         });
-                                        if ui.button("Add").icon(IconName::Plus).small().outline().clicked() {
+                                        if ui.button(s.add_button).icon(IconName::Plus).small().outline().clicked() {
                                             add_code = Some(meta.name.clone());
                                         }
                                     });
@@ -1288,13 +2131,13 @@ impl AppState {
                 }
 
                 ui.row().w_fill().children(|ui| {
-                    if ui.button("Done").outline().w_fill().clicked() {
+                    if ui.button(s.done).outline().w_fill().clicked() {
                         close = true;
                     }
                 });
             });
 
-        if close {
+        if close || ui.dialog_dismissed("add-pair") {
             ui.close_dialog("add-pair");
         }
         if retry {
@@ -1307,12 +2150,17 @@ impl AppState {
 
     fn settings_drawer(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
+        let lang = self.lang();
+        let s = lang.strings();
         let mut close = false;
         let mut pick_requested = false;
         #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
         let mut preview_requested = false;
         #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
         let mut stop_requested = false;
+        let mut test_telegram = false;
+        let mut export_backup = false;
+        let mut import_backup = false;
 
         let meta = self.ringtone_meta.clone();
         let original_style = self.config.chart_style;
@@ -1320,6 +2168,12 @@ impl AppState {
         let original_duration = self.config.ringtone.duration_sec;
         let original_trim_start = self.config.ringtone.trim_start_ms;
         let original_trim_end = self.config.ringtone.trim_end_ms;
+        let original_language = self.config.language;
+        let original_vibration = self.config.vibration;
+        let original_ma = self.config.chart_ma;
+        let original_rsi = self.config.chart_rsi;
+        let original_volume = self.config.volume_escalation;
+        let original_telegram = self.config.telegram_enabled;
 
         let mut chart_style = original_style;
         let mut use_custom = original_custom;
@@ -1329,13 +2183,46 @@ impl AppState {
         let mut trim_drag = self.trim_drag;
         let mut trim_grab_offset = self.trim_grab_offset_ms;
         let mut trim_commit = false;
+        let mut chart_ma = original_ma;
+        let mut chart_rsi = original_rsi;
+        let mut volume_escalation = original_volume;
+        let mut telegram_enabled = original_telegram;
+
+        let lang_values = [Language::System, Language::English, Language::Bahasa];
+        let lang_labels = [s.lang_system, s.lang_english, s.lang_bahasa];
+        let lang_options: Vec<(usize, String)> = lang_values
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (i, lang_labels[i].to_string()))
+            .collect();
+        let mut lang_index = lang_values
+            .iter()
+            .position(|l| *l == original_language)
+            .unwrap_or(0);
+
+        let vib_values = [
+            VibrationPattern::Default,
+            VibrationPattern::Pulse,
+            VibrationPattern::Long,
+            VibrationPattern::Off,
+        ];
+        let vib_labels = [s.vib_default, s.vib_pulse, s.vib_long, s.vib_off];
+        let vib_options: Vec<(usize, String)> = vib_values
+            .iter()
+            .enumerate()
+            .map(|(i, _)| (i, vib_labels[i].to_string()))
+            .collect();
+        let mut vib_index = vib_values
+            .iter()
+            .position(|v| *v == original_vibration)
+            .unwrap_or(0);
 
         let mut duration_options: Vec<(u32, String)> = DURATION_OPTIONS
             .iter()
-            .map(|(sec, label)| (*sec, (*label).to_string()))
+            .map(|sec| (*sec, lang.duration_option(*sec)))
             .collect();
         if !duration_options.iter().any(|(sec, _)| *sec == duration) {
-            duration_options.push((duration, format!("{duration} seconds")));
+            duration_options.push((duration, lang.duration_option(duration)));
             duration_options.sort_by_key(|(sec, _)| *sec);
         }
 
@@ -1344,213 +2231,335 @@ impl AppState {
             .as_ref()
             .map(|m| m.waveform.clone())
             .unwrap_or_default();
+        let win_h = ui.window_size().1;
+        let scroll_h = (win_h - 220.0).clamp(240.0, 640.0);
+
         ui.drawer("settings")
-            .title("Settings")
-            .description("Chart display and alert ringtone.")
+            .title(s.settings)
+            .description(s.settings_desc)
             .children(|ui| {
-                ui.text("Chart style").text_sm().muted();
-                ui.segmented(&mut chart_style)
-                    .w_fill()
-                    .aria_label("Chart style")
-                    .children(|group| {
-                        group.item(ChartStyle::Area, "Area line");
-                        group.item(ChartStyle::Candles, "Candlestick");
-                    });
+                ui.scroll().w_fill().h(scroll_h).children(|ui| {
+                    ui.column().w_fill().gap(10).children(|ui| {
+                        // Language
+                        ui.text(s.language_label).text_sm().font_semibold().muted();
+                        ui.select(&mut lang_index, &lang_options).w_fill();
 
-                ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+                        ui.row().w_fill().h(1).bg(t.border).children(|_| {});
 
-                ui.text("Alert ringtone").text_sm().font_semibold().muted();
+                        // Chart
+                        ui.text(s.chart_section).text_sm().font_semibold().muted();
+                        ui.text(s.chart_style).text_sm().muted();
+                        ui.segmented(&mut chart_style)
+                            .w_fill()
+                            .aria_label(s.chart_style)
+                            .children(|group| {
+                                group.item(ChartStyle::Area, s.style_area_line);
+                                group.item(ChartStyle::Candles, s.style_candlestick);
+                            });
+                        ui.text(s.indicators_label).text_sm().muted();
+                        ui.switch(&mut chart_ma, s.ma_label);
+                        ui.switch(&mut chart_rsi, s.rsi_label);
 
-                ui.text("Sound").text_sm().muted();
-                ui.segmented(&mut use_custom)
-                    .w_fill()
-                    .aria_label("Ringtone source")
-                    .children(|group| {
-                        group.item(false, "System default");
-                        group.item(true, "Custom track");
-                    });
+                        ui.row().w_fill().h(1).bg(t.border).children(|_| {});
 
-                if use_custom {
-                    ui.column()
-                        .w_fill()
-                        .p(12)
-                        .gap(8)
-                        .bg(t.muted)
-                        .rounded(t.radius)
-                        .children(|ui| {
-                            ui.row().w_fill().items_center().gap(10).children(|ui| {
-                                let attached = meta.is_some();
-                                ui.icon(IconName::Music)
-                                    .size(20)
-                                    .text_color(if attached { t.accent } else { t.muted_foreground });
-                                ui.column().gap(1).children(|ui| {
-                                    match &meta {
-                                        Some(m) => {
-                                            ui.text(ellipsize(&m.name, 34)).text_sm().font_semibold();
-                                            let detail = if m.duration_ms > 0 {
-                                                format!("Length {}", format_track_length(m.duration_ms))
-                                            } else {
-                                                "Audio file attached".to_string()
-                                            };
-                                            ui.text(detail).text_size(10).muted();
-                                        }
-                                        None => {
-                                            ui.text("No audio file attached").text_sm().font_semibold();
-                                            ui.text("Attach a music file to use as the alert sound.")
-                                                .text_size(10)
-                                                .muted();
-                                        }
+                        // Alerts & notifications
+                        ui.text(s.notifications_section).text_sm().font_semibold().muted();
+                        ui.text(s.alert_ringtone).text_sm().muted();
+
+                        ui.text(s.sound_label).text_sm().muted();
+                        ui.segmented(&mut use_custom)
+                            .w_fill()
+                            .aria_label(s.alert_ringtone)
+                            .children(|group| {
+                                group.item(false, s.sound_system);
+                                group.item(true, s.sound_custom);
+                            });
+
+                        if use_custom {
+                            ui.column()
+                                .w_fill()
+                                .p(12)
+                                .gap(8)
+                                .bg(t.muted)
+                                .rounded(t.radius)
+                                .children(|ui| {
+                                    ui.row().w_fill().items_center().gap(10).children(|ui| {
+                                        let attached = meta.is_some();
+                                        ui.icon(IconName::Music)
+                                            .size(20)
+                                            .text_color(if attached { t.accent } else { t.muted_foreground });
+                                        ui.column().gap(1).children(|ui| {
+                                            match &meta {
+                                                Some(m) => {
+                                                    ui.text(ellipsize(&m.name, 34)).text_sm().font_semibold();
+                                                    let detail = if m.duration_ms > 0 {
+                                                        format!(
+                                                            "{} {}",
+                                                            s.length_prefix,
+                                                            format_track_length(m.duration_ms)
+                                                        )
+                                                    } else {
+                                                        s.audio_attached.to_string()
+                                                    };
+                                                    ui.text(detail).text_size(10).muted();
+                                                }
+                                                None => {
+                                                    ui.text(s.no_audio_attached).text_sm().font_semibold();
+                                                    ui.text(s.attach_music_hint).text_size(10).muted();
+                                                }
+                                            }
+                                        });
+                                    });
+                                    if ui
+                                        .button(if meta.is_some() {
+                                            s.change_audio_file
+                                        } else {
+                                            s.choose_audio_file
+                                        })
+                                        .icon(IconName::FileAudio)
+                                        .outline()
+                                        .w_fill()
+                                        .clicked()
+                                    {
+                                        pick_requested = true;
                                     }
                                 });
+
+                            if track_ms > 0 {
+                                ui.text(s.trim_clip).text_sm().muted();
+                                let peaks_for_draw = peaks.clone();
+                                let resp = ui
+                                    .canvas(Sizing::FILL, 104)
+                                    .track_pointer()
+                                    .aria_label(s.trim_aria)
+                                    .paint(|p| {
+                                        let (start, end) = waveform::effective_range(
+                                            track_ms, trim_start, trim_end,
+                                        );
+                                        waveform::draw(p, track_ms, &peaks_for_draw, start, end, trim_drag);
+                                    });
+                                ui.grab(&resp);
+                                let rect = resp.rect();
+                                if resp.pressed() {
+                                    if let Some((px, _)) = ui.pointer() {
+                                        let lx = px - rect.x;
+                                        let pointer_ms = waveform::x_to_ms(
+                                            rect.w,
+                                            track_ms,
+                                            lx.clamp(0.0, rect.w),
+                                        );
+                                        let (eff_start, eff_end) = waveform::effective_range(
+                                            track_ms, trim_start, trim_end,
+                                        );
+                                        let (part, offset) = if let Some(part) = trim_drag {
+                                            (part, trim_grab_offset)
+                                        } else {
+                                            let (part, direct) = waveform::grab_at(
+                                                rect.w, track_ms, eff_start, eff_end, lx,
+                                            );
+                                            let anchor = match part {
+                                                TrimPart::Start => eff_start,
+                                                TrimPart::End => eff_end,
+                                                TrimPart::Window => pointer_ms,
+                                            };
+                                            let offset = if direct {
+                                                0
+                                            } else {
+                                                pointer_ms as i64 - anchor as i64
+                                            };
+                                            (part, offset)
+                                        };
+                                        trim_drag = Some(part);
+                                        trim_grab_offset = offset;
+                                        let (ns, ne) = waveform::drag_range(
+                                            track_ms,
+                                            trim_start,
+                                            trim_end,
+                                            part,
+                                            pointer_ms,
+                                            offset,
+                                        );
+                                        if ns != eff_start || ne != eff_end {
+                                            trim_start = ns;
+                                            trim_end = ne;
+                                            ui.request_repaint();
+                                        }
+                                    }
+                                } else if trim_drag.is_some() {
+                                    trim_drag = None;
+                                    trim_commit = true;
+                                    ui.request_repaint();
+                                }
+
+                                let (eff_start, eff_end) = waveform::effective_range(
+                                    track_ms, trim_start, trim_end,
+                                );
+                                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                                    ui.column().gap(1).children(|ui| {
+                                        ui.text(s.trim_start).text_size(10).muted();
+                                        ui.text(format_ms(eff_start))
+                                            .text_sm()
+                                            .font_semibold()
+                                            .tabular_nums(true)
+                                            .mono();
+                                    });
+                                    ui.column().gap(1).children(|ui| {
+                                        ui.text(s.trim_clip_word).text_size(10).muted();
+                                        ui.text(format_ms(eff_end.saturating_sub(eff_start)))
+                                            .text_sm()
+                                            .font_semibold()
+                                            .tabular_nums(true)
+                                            .mono()
+                                            .text_color(t.accent);
+                                    });
+                                    ui.spacer();
+                                    ui.column().gap(1).children(|ui| {
+                                        ui.text(s.trim_end).text_size(10).muted();
+                                        ui.text(format_ms(eff_end))
+                                            .text_sm()
+                                            .font_semibold()
+                                            .tabular_nums(true)
+                                            .mono();
+                                    });
+                                });
+                                ui.text(s.trim_help).text_size(10).muted();
+                            } else {
+                                ui.text(s.trim_attach_hint).text_size(10).muted();
+                            }
+                        }
+
+                        ui.text(s.ring_duration).text_sm().muted();
+                        ui.select(&mut duration, &duration_options).w_fill();
+                        if use_custom {
+                            ui.text(s.duration_custom_hint).text_size(10).muted();
+                        } else {
+                            ui.text(s.duration_default_hint).text_size(10).muted();
+                        }
+
+                        #[cfg(target_os = "android")]
+                        ui.row().w_fill().gap(8).children(|ui| {
+                            if ui.button(s.preview).icon(IconName::Play).primary().w_fill().clicked() {
+                                preview_requested = true;
+                            }
+                            if ui.button(s.stop).icon(IconName::Stop).outline().clicked() {
+                                stop_requested = true;
+                            }
+                        });
+
+                        #[cfg(not(target_os = "android"))]
+                        ui.text(s.preview_desktop_note).text_size(10).muted();
+
+                        ui.text(s.vibration_label).text_sm().muted();
+                        ui.select(&mut vib_index, &vib_options).w_fill();
+                        ui.text(s.vib_desc).text_size(10).muted();
+
+                        ui.switch(&mut volume_escalation, s.volume_escalation_label);
+                        ui.text(s.volume_escalation_desc).text_size(10).muted();
+
+                        ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+
+                        // Telegram
+                        ui.text(s.telegram_title).text_sm().font_semibold().muted();
+                        ui.switch(&mut telegram_enabled, s.telegram_enabled);
+                        ui.text(s.telegram_token_label).text_sm().muted();
+                        ui.text_input(&mut self.telegram_token)
+                            .placeholder(s.telegram_token_placeholder)
+                            .password()
+                            .revealable()
+                            .w_fill();
+                        ui.text(s.telegram_chat_label).text_sm().muted();
+                        ui.text_input(&mut self.telegram_chat_id)
+                            .placeholder(s.telegram_chat_placeholder)
+                            .w_fill();
+                        ui.text(s.telegram_help).text_size(10).muted();
+                        if self.telegram_testing {
+                            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                                ui.spinner().size(12);
+                                ui.text(s.telegram_testing).text_sm().muted();
                             });
+                        } else if ui
+                            .button(s.telegram_test)
+                            .icon(IconName::Send)
+                            .outline()
+                            .w_fill()
+                            .clicked()
+                        {
+                            test_telegram = true;
+                        }
+                        if let Some((ok, message)) = &self.telegram_status {
+                            let color = if *ok { t.success } else { t.danger };
+                            ui.text(message.as_str()).text_sm().text_color(color);
+                        }
+
+                        ui.row().w_fill().h(1).bg(t.border).children(|_| {});
+
+                        // Backup & restore
+                        ui.text(s.backup_title).text_sm().font_semibold().muted();
+                        ui.text(s.backup_desc).text_size(10).muted();
+                        ui.row().w_fill().gap(8).children(|ui| {
                             if ui
-                                .button(if meta.is_some() { "Change audio file" } else { "Choose audio file" })
-                                .icon(IconName::FileAudio)
+                                .button(s.export_backup)
+                                .icon(IconName::Download)
                                 .outline()
                                 .w_fill()
                                 .clicked()
                             {
-                                pick_requested = true;
+                                export_backup = true;
+                            }
+                            if ui
+                                .button(s.import_backup)
+                                .icon(IconName::Upload)
+                                .outline()
+                                .w_fill()
+                                .clicked()
+                            {
+                                import_backup = true;
                             }
                         });
-
-                    if track_ms > 0 {
-                        ui.text("Trim clip").text_sm().muted();
-                        let peaks_for_draw = peaks.clone();
-                        let resp = ui
-                            .canvas(Sizing::FILL, 104)
-                            .track_pointer()
-                            .aria_label("Ringtone trim waveform. Drag the start and end handles or slide the highlighted clip.")
-                            .paint(|p| {
-                                let (s, e) = waveform::effective_range(track_ms, trim_start, trim_end);
-                                waveform::draw(p, track_ms, &peaks_for_draw, s, e, trim_drag);
-                            });
-                        ui.grab(&resp);
-                        let rect = resp.rect();
-                        if resp.pressed() {
-                            if let Some((px, _)) = ui.pointer() {
-                                let lx = px - rect.x;
-                                let pointer_ms =
-                                    waveform::x_to_ms(rect.w, track_ms, lx.clamp(0.0, rect.w));
-                                let (eff_start, eff_end) =
-                                    waveform::effective_range(track_ms, trim_start, trim_end);
-                                let (part, offset) = if let Some(part) = trim_drag {
-                                    (part, trim_grab_offset)
-                                } else {
-                                    let (part, direct) =
-                                        waveform::grab_at(rect.w, track_ms, eff_start, eff_end, lx);
-                                    let anchor = match part {
-                                        TrimPart::Start => eff_start,
-                                        TrimPart::End => eff_end,
-                                        TrimPart::Window => pointer_ms,
-                                    };
-                                    let offset = if direct {
-                                        0
-                                    } else {
-                                        pointer_ms as i64 - anchor as i64
-                                    };
-                                    (part, offset)
-                                };
-                                trim_drag = Some(part);
-                                trim_grab_offset = offset;
-                                let (ns, ne) = waveform::drag_range(
-                                    track_ms,
-                                    trim_start,
-                                    trim_end,
-                                    part,
-                                    pointer_ms,
-                                    offset,
-                                );
-                                if ns != eff_start || ne != eff_end {
-                                    trim_start = ns;
-                                    trim_end = ne;
-                                    ui.request_repaint();
-                                }
-                            }
-                        } else if trim_drag.is_some() {
-                            trim_drag = None;
-                            trim_commit = true;
-                            ui.request_repaint();
+                        if let Some(status) = &self.backup_status {
+                            ui.text(status.as_str()).text_size(10).muted();
                         }
-
-                        let (eff_start, eff_end) =
-                            waveform::effective_range(track_ms, trim_start, trim_end);
-                        ui.row().w_fill().items_center().gap(8).children(|ui| {
-                            ui.column().gap(1).children(|ui| {
-                                ui.text("Start").text_size(10).muted();
-                                ui.text(format_ms(eff_start))
-                                    .text_sm()
-                                    .font_semibold()
-                                    .tabular_nums(true)
-                                    .mono();
-                            });
-                            ui.column().gap(1).children(|ui| {
-                                ui.text("Clip").text_size(10).muted();
-                                ui.text(format_ms(eff_end.saturating_sub(eff_start)))
-                                    .text_sm()
-                                    .font_semibold()
-                                    .tabular_nums(true)
-                                    .mono()
-                                    .text_color(t.accent);
-                            });
-                            ui.spacer();
-                            ui.column().gap(1).children(|ui| {
-                                ui.text("End").text_size(10).muted();
-                                ui.text(format_ms(eff_end))
-                                    .text_sm()
-                                    .font_semibold()
-                                    .tabular_nums(true)
-                                    .mono();
-                            });
-                        });
-                        ui.text("Drag the handles to trim the clip, or slide the highlighted window. The clip loops while an alert rings.")
-                            .text_size(10)
-                            .muted();
-                    } else {
-                        ui.text("Attach an audio file to trim its waveform.")
-                            .text_size(10)
-                            .muted();
-                    }
-                }
-
-                ui.text("Ring duration").text_sm().muted();
-                ui.select(&mut duration, &duration_options).w_fill();
-                if use_custom {
-                    ui.text("How long the alert rings before stopping. The trimmed clip loops for this duration.")
-                        .text_size(10)
-                        .muted();
-                } else {
-                    ui.text("Alerts ring with the device's default ringtone.")
-                        .text_size(10)
-                        .muted();
-                }
-
-                #[cfg(target_os = "android")]
-                ui.row().w_fill().gap(8).children(|ui| {
-                    if ui.button("Preview").icon(IconName::Play).primary().w_fill().clicked() {
-                        preview_requested = true;
-                    }
-                    if ui.button("Stop").icon(IconName::Stop).outline().clicked() {
-                        stop_requested = true;
-                    }
+                    });
                 });
 
-                #[cfg(not(target_os = "android"))]
-                ui.text("Preview playback is available in the Android app.")
-                    .text_size(10)
-                    .muted();
-
                 ui.spacer();
-                if ui.button("Done").outline().w_fill().clicked() {
+                if ui.button(s.done).outline().w_fill().clicked() {
                     close = true;
                 }
             });
 
-        if close {
+        let dismissed = ui.dialog_dismissed("settings");
+        if close || dismissed {
             ui.close_dialog("settings");
         }
 
         let mut changed = false;
+        let new_language = lang_values[lang_index.min(lang_values.len() - 1)];
+        if new_language != original_language {
+            self.config.language = new_language;
+            changed = true;
+        }
+        let new_vibration = vib_values[vib_index.min(vib_values.len() - 1)];
+        if new_vibration != original_vibration {
+            self.config.vibration = new_vibration;
+            changed = true;
+        }
+        if chart_ma != original_ma {
+            self.config.chart_ma = chart_ma;
+            changed = true;
+        }
+        if chart_rsi != original_rsi {
+            self.config.chart_rsi = chart_rsi;
+            changed = true;
+        }
+        if volume_escalation != original_volume {
+            self.config.volume_escalation = volume_escalation;
+            changed = true;
+        }
+        if telegram_enabled != original_telegram {
+            self.config.telegram_enabled = telegram_enabled;
+            changed = true;
+        }
         if chart_style != original_style {
             self.config.chart_style = chart_style;
             changed = true;
@@ -1583,15 +2592,76 @@ impl AppState {
         }
         self.trim_drag = trim_drag;
         self.trim_grab_offset_ms = trim_grab_offset;
+
+        if close || dismissed {
+            if self.sync_telegram_drafts() {
+                changed = true;
+            }
+        }
         if (changed && trim_drag.is_none()) || trim_commit {
             self.config.save();
+            self.notify_widgets();
+        }
+
+        if test_telegram {
+            self.sync_telegram_drafts();
+            self.start_telegram_test();
+        }
+
+        if export_backup {
+            self.sync_telegram_drafts();
+            let lang = self.lang();
+            let s = lang.strings();
+            #[cfg(target_os = "android")]
+            {
+                if crate::android::export_backup(&self.config.to_backup_json()) {
+                    self.backup_status = Some(s.backup_export_started.to_string());
+                    self.toast = Some(s.backup_export_started.to_string());
+                } else {
+                    self.backup_status = Some(s.backup_save_failed.to_string());
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                ui.show_file_dialog(
+                    "backup-save",
+                    FileDialog::save_file()
+                        .file_name("rust-market-backup.json")
+                        .filter("JSON", &["json"]),
+                );
+                self.desktop_save_pending = true;
+                self.backup_status = Some(s.backup_export_started.to_string());
+            }
+        }
+        if import_backup {
+            let lang = self.lang();
+            let s = lang.strings();
+            #[cfg(target_os = "android")]
+            {
+                if crate::android::import_backup() {
+                    self.backup_status = Some(s.backup_import_started.to_string());
+                    self.toast = Some(s.backup_import_started.to_string());
+                } else {
+                    self.backup_status = Some(s.backup_import_failed.to_string());
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                ui.show_file_dialog(
+                    "backup-open",
+                    FileDialog::open_file().filter("JSON", &["json"]),
+                );
+                self.desktop_open_pending = true;
+                self.backup_status = Some(s.backup_import_started.to_string());
+            }
         }
 
         if pick_requested {
             #[cfg(target_os = "android")]
             {
                 if !crate::android::pick_audio() {
-                    self.toast = Some("Could not open the audio picker".to_string());
+                    let lang = self.lang();
+                    self.toast = Some(lang.strings().picker_unavailable.to_string());
                 }
             }
             #[cfg(not(target_os = "android"))]
@@ -1607,10 +2677,11 @@ impl AppState {
         if preview_requested {
             #[cfg(target_os = "android")]
             {
+                let lang = self.lang();
                 if crate::android::preview_ringtone() {
-                    self.toast = Some("Previewing alert ringtone".to_string());
+                    self.toast = Some(lang.strings().previewing_ringtone.to_string());
                 } else {
-                    self.toast = Some("Could not start the ringtone preview".to_string());
+                    self.toast = Some(lang.strings().preview_failed.to_string());
                 }
             }
         }
@@ -1632,19 +2703,23 @@ impl AppState {
     }
 
     fn add_to_watchlist(&mut self, code: &str, waker: &Waker, ui: &mut Ui<'_>) {
+        let lang = self.lang();
         if self.config.watchlist.iter().any(|w| w == code) {
-            self.pair_notice = Some(format!("{code} is already in your watchlist"));
+            self.pair_notice = Some(lang.already_in_watchlist(code));
             return;
         }
         if self.config.watchlist.len() >= MAX_WATCHLIST {
-            self.pair_notice = Some(format!("Watchlist is full ({MAX_WATCHLIST} pairs max)"));
-            self.toast = Some(format!("Watchlist is full ({MAX_WATCHLIST} pairs max)"));
+            let message = lang.watchlist_full(MAX_WATCHLIST);
+            self.pair_notice = Some(message.clone());
+            self.toast = Some(message);
             return;
         }
         self.config.watchlist.push(code.to_string());
         self.config.save();
-        self.pair_notice = Some(format!("{code} added to watchlist"));
-        self.toast = Some(format!("{code} added to watchlist"));
+        self.notify_widgets();
+        let message = lang.added_to_watchlist(code);
+        self.pair_notice = Some(message.clone());
+        self.toast = Some(message);
         self.spawn_fetch(waker.clone(), false);
         ui.request_repaint();
     }
@@ -1656,6 +2731,7 @@ impl AppState {
             return;
         }
         self.config.save();
+        self.notify_widgets();
         {
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             s.quotes.remove(code);
@@ -1668,7 +2744,7 @@ impl AppState {
             self.detail_symbol = None;
             ui.close_dialog("detail");
         }
-        self.toast = Some(format!("{code} removed from watchlist"));
+        self.toast = Some(self.lang().removed_from_watchlist(code));
         if !self.config.watchlist.is_empty() {
             self.spawn_fetch(waker.clone(), false);
         }
@@ -1679,15 +2755,14 @@ impl AppState {
         let Some(code) = self.pending_remove.clone() else {
             return;
         };
+        let lang = self.lang();
+        let s = lang.strings();
         let view = symbol_view(&code, &self.catalogue);
         let confirmed = ui
-            .alert_dialog("remove-pair", "Remove pair?")
-            .description(format!(
-                "Remove {} · {} from your watchlist? Existing price alerts for this pair are kept.",
-                view.code, view.name
-            ))
-            .cancel("Cancel")
-            .confirm("Remove")
+            .alert_dialog("remove-pair", s.remove_pair_title)
+            .description(lang.remove_pair_desc(&view.code, &view.name))
+            .cancel(s.cancel)
+            .confirm(s.remove_button)
             .danger()
             .confirmed();
         if confirmed {
@@ -1702,6 +2777,10 @@ impl AppState {
         self.detail_symbol = Some(code.to_string());
         self.detail_interval = interval;
         self.crosshair = None;
+        self.chart_view_start = 0;
+        self.chart_view_count = 0;
+        self.chart_pan_mode = false;
+        self.chart_pan = None;
         self.start_detail_fetch(code.to_string(), interval, waker);
         ui.open_dialog("detail");
     }
@@ -1727,26 +2806,64 @@ impl AppState {
     }
 
     fn open_add_alert(&mut self, code: &str, quotes: &HashMap<String, Quote>, ui: &mut Ui<'_>) {
-        if self.config.watchlist.is_empty() {
-            self.toast = Some("Add a pair to your watchlist first".to_string());
+        let symbols = self.alert_symbol_options();
+        if symbols.is_empty() {
+            self.toast = Some(self.lang().strings().add_pair_first.to_string());
             return;
         }
-        let index = self.config.watchlist.iter().position(|w| w == code).unwrap_or(0);
-        let selected = self.config.watchlist[index].clone();
-        let view = symbol_view(&selected, &self.catalogue);
+        let index = symbols.iter().position(|w| w == code).unwrap_or(0);
+        let selected = symbols[index].clone();
+        self.edit_alert = None;
         self.add_error = None;
         self.add_symbol = index;
+        self.add_symbol_code = selected.clone();
+        self.add_kind = AlertKind::Price;
+        self.last_add_kind = AlertKind::Price;
+        self.add_once = false;
+        self.add_condition = ConfigCondition::Above;
+        self.add_baseline = quotes.get(&selected).map(|q| q.price()).unwrap_or(0.0);
         self.add_price = quotes
             .get(&selected)
-            .map(|q| format!("{:.*}", view.decimals, q.mid))
+            .map(|q| format!("{:.*}", symbol_view(&selected, &self.catalogue).decimals, q.mid))
             .unwrap_or_default();
-        self.add_condition = ConfigCondition::Above;
+        ui.open_dialog("add-alert");
+    }
+
+    fn open_edit_alert(&mut self, index: usize, quotes: &HashMap<String, Quote>, ui: &mut Ui<'_>) {
+        let Some(alert) = self.alerts.get(index).cloned() else {
+            return;
+        };
+        let symbols = self.alert_symbol_options();
+        let sym_index = symbols.iter().position(|c| c == &alert.symbol).unwrap_or(0);
+        self.edit_alert = Some(index);
+        self.add_error = None;
+        self.add_symbol = sym_index;
+        self.add_symbol_code = symbols
+            .get(sym_index)
+            .cloned()
+            .unwrap_or_else(|| alert.symbol.clone());
+        self.add_kind = alert.kind;
+        self.last_add_kind = alert.kind;
+        self.add_once = alert.once;
+        self.add_condition = alert.condition;
+        self.add_baseline = if alert.kind == AlertKind::Percent {
+            alert.baseline
+        } else {
+            quotes.get(&alert.symbol).map(|q| q.price()).unwrap_or(0.0)
+        };
+        self.add_price = match alert.kind {
+            AlertKind::Price => {
+                let decimals = alert_decimals(&alert, &self.catalogue);
+                format!("{:.*}", decimals, alert.price)
+            }
+            AlertKind::Percent => format_percent_input(alert.price),
+        };
         ui.open_dialog("add-alert");
     }
 
     fn open_default_alert(&mut self, quotes: &HashMap<String, Quote>, ui: &mut Ui<'_>) {
         let Some(first) = self.config.watchlist.first().cloned() else {
-            self.toast = Some("Add a pair to your watchlist first".to_string());
+            self.toast = Some(self.lang().strings().add_pair_first.to_string());
             return;
         };
         self.open_add_alert(&first, quotes, ui);
@@ -1784,7 +2901,7 @@ impl AppState {
                                 d.error = None;
                             }
                             Err(e) => {
-                                d.error = Some(format!("Failed to fetch chart: {e}"));
+                                d.error = Some(e.to_string());
                             }
                         }
                     }
@@ -1795,7 +2912,7 @@ impl AppState {
                 if let Some(d) = s.detail.as_mut() {
                     if d.symbol == symbol && d.interval == interval {
                         d.loading = false;
-                        d.error = Some("Failed to fetch chart: unexpected error".to_string());
+                        d.error = Some("unexpected error".to_string());
                     }
                 }
             }
@@ -1834,14 +2951,14 @@ impl AppState {
                         s.catalogue_error = Some("Symbol catalogue is empty".to_string());
                     }
                     Err(e) => {
-                        s.catalogue_error = Some(format!("Failed to load symbol catalogue: {e}"));
+                        s.catalogue_error = Some(e.to_string());
                     }
                 }
             }));
             if outcome.is_err() {
                 let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                 s.catalogue_loading = false;
-                s.catalogue_error = Some("Failed to load symbol catalogue: unexpected error".to_string());
+                s.catalogue_error = Some("unexpected error".to_string());
             }
             waker.wake();
         });
@@ -1885,7 +3002,7 @@ impl AppState {
                     }
                     Err(e) => {
                         let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        s.error = Some(format!("Failed to fetch quotes: {e}"));
+                        s.error = Some(e.to_string());
                         s.loading = false;
                         s.refresh_queued = false;
                         s.last_fetch = Some(Instant::now());
@@ -1896,11 +3013,16 @@ impl AppState {
                 // 1H candles per pair for the card sparklines, plus any newly added pairs.
                 let (history_due, history_symbols) = {
                     let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    let due = force_history || s.history_at.map_or(true, |t| t.elapsed() > HISTORY_REFRESH);
+                    let due = force_history
+                        || s.history_at.map_or(true, |t| t.elapsed() > HISTORY_REFRESH);
                     let list: Vec<String> = if due {
                         symbols.clone()
                     } else {
-                        symbols.iter().filter(|sym| !s.history.contains_key(*sym)).cloned().collect()
+                        symbols
+                            .iter()
+                            .filter(|sym| !s.history.contains_key(*sym))
+                            .cloned()
+                            .collect()
                     };
                     (due, list)
                 };
@@ -1932,7 +3054,7 @@ impl AppState {
             }));
             if outcome.is_err() {
                 let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                s.error = Some("Failed to fetch quotes: unexpected error".to_string());
+                s.error = Some("unexpected error".to_string());
                 s.loading = false;
                 s.refresh_queued = false;
                 s.last_fetch = Some(Instant::now());
@@ -1942,42 +3064,77 @@ impl AppState {
     }
 
     fn check_alerts(&mut self, quotes: &HashMap<String, Quote>) {
+        let lang = self.lang();
+        let s = lang.strings();
         let catalogue = &self.catalogue;
+        let now = config::now_ms();
+        let state = &self.runtime_state;
+        let mut toasts: Vec<String> = Vec::new();
+        let mut fired: Vec<AlertHistoryEntry> = Vec::new();
         for alert in &mut self.alerts {
+            let key = alert.key();
+            let snoozed = state.snoozed_minutes(&key, now).is_some();
+            if alert.once && (alert.triggered || state.is_fired_once(&key)) {
+                continue;
+            }
             if let Some(quote) = quotes.get(&alert.symbol) {
                 let current = quote.price();
-                let should_trigger = match alert.condition {
-                    ConfigCondition::Above => current > alert.price,
-                    ConfigCondition::Below => current < alert.price,
-                };
+                let should_trigger = alert.is_hit(current);
                 if should_trigger && !alert.triggered {
+                    if snoozed {
+                        continue;
+                    }
                     alert.triggered = true;
                     let decimals = alert_decimals(alert, catalogue);
-                    let condition = alert.condition;
-                    let symbol = alert.symbol.clone();
-                    let price = alert.price;
-                    self.toast = Some(format!(
-                        "ALERT: {} crossed {} {}",
-                        symbol,
-                        condition,
-                        chart::format_price(price, decimals)
+                    let cond_str = match alert.condition {
+                        ConfigCondition::Above => s.above,
+                        ConfigCondition::Below => s.below,
+                    };
+                    let target = match alert.kind {
+                        AlertKind::Price => chart::format_price(alert.price, decimals),
+                        AlertKind::Percent => format!("{:.2}", alert.price),
+                    };
+                    toasts.push(lang.desktop_alert_toast(
+                        &alert.symbol,
+                        alert.kind == AlertKind::Percent,
+                        cond_str,
+                        &target,
                     ));
-                } else if !should_trigger && alert.triggered {
+                    let message = match alert.kind {
+                        AlertKind::Price => format!("{} {cond_str} {target}", alert.symbol),
+                        AlertKind::Percent => {
+                            format!("{} {cond_str} {target}%", alert.symbol)
+                        }
+                    };
+                    fired.push(AlertHistoryEntry {
+                        symbol: alert.symbol.clone(),
+                        kind: alert.kind,
+                        condition: alert.condition,
+                        target: alert.price,
+                        baseline: alert.baseline,
+                        trigger_price: current,
+                        timestamp: now,
+                        once: alert.once,
+                        message,
+                    });
+                } else if !should_trigger && alert.triggered && !alert.once {
                     alert.triggered = false;
                 }
             }
         }
-    }
-
-    fn add_alert(&mut self, symbol: &str, price: f64, condition: Condition, decimals: usize) {
-        let cond = match condition {
-            Condition::Above => ConfigCondition::Above,
-            Condition::Below => ConfigCondition::Below,
-        };
-        let mut alert = ConfigAlert::new(symbol, price, cond);
-        alert.decimals = Some(decimals);
-        self.alerts.push(alert);
-        self.config.alerts = self.alerts.clone();
-        self.config.save();
+        #[cfg(not(target_os = "android"))]
+        if !fired.is_empty() {
+            // Persist triggered/once state on desktop where no monitor service owns it.
+            self.config.alerts = self.alerts.clone();
+            self.config.save();
+            for entry in fired {
+                history::append_history(entry);
+            }
+        }
+        #[cfg(target_os = "android")]
+        let _ = fired;
+        if let Some(last) = toasts.pop() {
+            self.toast = Some(last);
+        }
     }
 }

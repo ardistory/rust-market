@@ -7,6 +7,8 @@ pub mod app;
 pub mod biquote;
 pub mod chart;
 pub mod config;
+pub mod history;
+pub mod i18n;
 pub mod waveform;
 
 pub use app::AppState;

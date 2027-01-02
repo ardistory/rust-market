@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_small_label">Watchlist (2×1)</string>
+    <string name="widget_large_label">Watchlist (4×2)</string>
+    <string name="widget_small_desc">Shows the first watchlist pair with price and daily change.</string>
+    <string name="widget_large_desc">Shows up to four watchlist pairs with prices and daily changes.</string>
+    <string name="widget_refresh_desc">Refresh quotes</string>
+</resources>

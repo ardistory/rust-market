@@ -1,5 +1,6 @@
 //! Application configuration and settings
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -11,6 +12,15 @@ static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 pub const DEFAULT_WATCHLIST: [&str; 6] = ["BTCUSD", "XAUUSD", "USTEC", "USOIL", "EURUSD", "GBPUSD"];
 pub const MAX_WATCHLIST: usize = 20;
 pub const MAX_ALERTS: usize = 200;
+pub const MAX_PERCENT: f64 = 100.0;
+
+/// Wall-clock milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Writes `data` beside `path` and renames it over the destination so a crash or kill during
 /// save cannot leave a truncated config/cache file behind.
@@ -97,12 +107,34 @@ impl Default for Condition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AlertKind {
+    #[default]
+    Price,
+    Percent,
+}
+
+/// A configured alert. For `Price` alerts `price` is the target level; for `Percent` alerts
+/// `price` is the percentage magnitude and `baseline` the price it was measured from.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Alert {
+    /// Stable identity assigned once and preserved across edits (0 in pre-0.4.0 configs).
+    #[serde(default)]
+    pub id: u64,
     pub symbol: String,
+    #[serde(default)]
+    pub kind: AlertKind,
     pub price: f64,
     pub condition: Condition,
+    #[serde(default)]
+    pub baseline: f64,
+    #[serde(default)]
+    pub once: bool,
+    #[serde(default)]
     pub triggered: bool,
+    /// Bumped on every edit so Android's runtime state keys do not collide with the old alert.
+    #[serde(default)]
+    pub updated_at: u64,
     /// Display decimals captured when the alert was created, so Java can format custom symbols.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decimals: Option<usize>,
@@ -111,12 +143,49 @@ pub struct Alert {
 impl Alert {
     pub fn new(symbol: impl Into<String>, price: f64, condition: Condition) -> Self {
         Self {
+            id: 0,
             symbol: symbol.into(),
+            kind: AlertKind::Price,
             price,
             condition,
+            baseline: 0.0,
+            once: false,
             triggered: false,
+            updated_at: 0,
             decimals: None,
         }
+    }
+
+    /// Runtime state key shared with `AlertService` / `AlertActivity`: `id|updated_at`.
+    pub fn key(&self) -> String {
+        format!("{}|{}", self.id, self.updated_at)
+    }
+
+    /// Price level at which this alert triggers (derived from the baseline for percent alerts).
+    pub fn threshold(&self) -> f64 {
+        match self.kind {
+            AlertKind::Price => self.price,
+            AlertKind::Percent => {
+                let factor = match self.condition {
+                    Condition::Above => 1.0 + self.price / 100.0,
+                    Condition::Below => (1.0 - self.price / 100.0).max(0.0),
+                };
+                self.baseline * factor
+            }
+        }
+    }
+
+    pub fn is_hit(&self, current: f64) -> bool {
+        match self.condition {
+            Condition::Above => current > self.threshold(),
+            Condition::Below => current < self.threshold(),
+        }
+    }
+
+    /// Marks the alert as edited for runtime state invalidation.
+    pub fn bump(&mut self, now_ms: u64) {
+        self.updated_at = now_ms.max(self.updated_at + 1);
+        self.triggered = false;
     }
 }
 
@@ -131,6 +200,23 @@ pub enum ChartStyle {
     #[default]
     Area,
     Candles,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    Bahasa,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum VibrationPattern {
+    #[default]
+    Default,
+    Pulse,
+    Long,
+    Off,
 }
 
 /// Upper bound for trim offsets, matching the old start-offset ceiling in ms.
@@ -211,6 +297,16 @@ pub struct Config {
     pub chart_style: ChartStyle,
     #[serde(default)]
     pub ringtone: RingtoneSettings,
+    #[serde(default)]
+    pub language: Language,
+    #[serde(default)]
+    pub vibration: VibrationPattern,
+    #[serde(default)]
+    pub volume_escalation: bool,
+    #[serde(default)]
+    pub chart_ma: bool,
+    #[serde(default)]
+    pub chart_rsi: bool,
 }
 
 impl Default for Config {
@@ -223,8 +319,23 @@ impl Default for Config {
             watchlist: default_watchlist(),
             chart_style: ChartStyle::default(),
             ringtone: RingtoneSettings::default(),
+            language: Language::default(),
+            vibration: VibrationPattern::default(),
+            volume_escalation: false,
+            chart_ma: false,
+            chart_rsi: false,
         }
     }
+}
+
+/// Envelope written by Export backup and accepted by Import backup, alongside a raw `Config`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub format: String,
+    pub version: u32,
+    pub exported_at: u64,
+    pub app_version: String,
+    pub config: Config,
 }
 
 impl Config {
@@ -233,10 +344,16 @@ impl Config {
             return Config::default();
         };
         let mut config: Config = serde_json::from_str(&text).unwrap_or_default();
-        config.watchlist = sanitize_watchlist(config.watchlist);
-        config.alerts = sanitize_alerts(config.alerts);
-        config.ringtone.sanitize();
+        config.sanitize();
         config
+    }
+
+    pub fn sanitize(&mut self) {
+        self.watchlist = sanitize_watchlist(std::mem::take(&mut self.watchlist));
+        self.alerts = sanitize_alerts(std::mem::take(&mut self.alerts));
+        self.ringtone.sanitize();
+        self.telegram_token = sanitize_optional(self.telegram_token.take(), 200);
+        self.telegram_chat_id = sanitize_optional(self.telegram_chat_id.take(), 64);
     }
 
     pub fn save(&self) {
@@ -258,6 +375,54 @@ impl Config {
             self.save();
         }
     }
+
+    /// Next unused alert id.
+    pub fn next_alert_id(&self) -> u64 {
+        self.alerts.iter().map(|a| a.id).max().unwrap_or(0) + 1
+    }
+
+    /// Serializes a portable backup envelope.
+    pub fn to_backup_json(&self) -> String {
+        let backup = BackupFile {
+            format: BACKUP_FORMAT.to_string(),
+            version: 1,
+            exported_at: now_ms(),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            config: self.clone(),
+        };
+        serde_json::to_string_pretty(&backup).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Parses a backup envelope or a raw config file and returns a sanitized config.
+    pub fn parse_backup(text: &str) -> Result<Config, String> {
+        if text.len() > 2 * 1024 * 1024 {
+            return Err("Backup file is too large".to_string());
+        }
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}"))?;
+        let mut config: Config = if value.get("config").is_some() {
+            let format = value.get("format").and_then(|f| f.as_str()).unwrap_or("");
+            if format != BACKUP_FORMAT {
+                return Err("Not a Rust Market backup file".to_string());
+            }
+            serde_json::from_value(value.get("config").cloned().unwrap_or_default())
+                .map_err(|e| format!("Invalid backup config: {e}"))?
+        } else {
+            serde_json::from_value(value).map_err(|e| format!("Invalid config: {e}"))?
+        };
+        config.sanitize();
+        Ok(config)
+    }
+}
+
+pub const BACKUP_FORMAT: &str = "rust-market-backup";
+
+fn sanitize_optional(value: Option<String>, max_len: usize) -> Option<String> {
+    let trimmed = value?.trim().to_string();
+    if trimmed.is_empty() || trimmed.len() > max_len || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(trimmed)
 }
 
 pub fn sanitize_watchlist(list: Vec<String>) -> Vec<String> {
@@ -276,18 +441,44 @@ pub fn sanitize_watchlist(list: Vec<String>) -> Vec<String> {
 }
 
 /// Drops malformed alert entries from disk so corrupt or hand-edited configs cannot poison the
-/// alert loop or the chart formatter.
+/// alert loop or the chart formatter. Assigns unique ids and edit stamps to migrated entries.
 pub fn sanitize_alerts(list: Vec<Alert>) -> Vec<Alert> {
-    let mut out = Vec::new();
+    let now = now_ms();
+    let mut out: Vec<Alert> = Vec::new();
+    let mut seen_ids: HashSet<u64> = HashSet::new();
+    let mut max_id = list.iter().map(|a| a.id).max().unwrap_or(0);
     for mut alert in list {
         let Some(code) = normalize_symbol(&alert.symbol) else {
             continue;
         };
-        if !alert.price.is_finite() || alert.price < 0.0 {
-            continue;
+        if alert.id == 0 || !seen_ids.insert(alert.id) {
+            max_id += 1;
+            alert.id = max_id;
+            alert.updated_at = 0;
+            seen_ids.insert(alert.id);
         }
         alert.symbol = code;
         alert.decimals = alert.decimals.map(|d| d.min(8));
+        if alert.updated_at == 0 {
+            alert.updated_at = now;
+        }
+        match alert.kind {
+            AlertKind::Price => {
+                if !alert.price.is_finite() || alert.price < 0.0 {
+                    continue;
+                }
+            }
+            AlertKind::Percent => {
+                if !alert.price.is_finite()
+                    || alert.price <= 0.0
+                    || alert.price > MAX_PERCENT
+                    || !alert.baseline.is_finite()
+                    || alert.baseline <= 0.0
+                {
+                    continue;
+                }
+            }
+        }
         out.push(alert);
         if out.len() >= MAX_ALERTS {
             break;
@@ -342,10 +533,7 @@ pub fn import_ringtone(source: &Path) -> Option<RingtoneMeta> {
         return None;
     }
     atomic_write(&target, &bytes).ok()?;
-    let attached_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    let attached_at = now_ms();
     let meta = RingtoneMeta {
         file: file_name,
         name,
@@ -392,6 +580,9 @@ mod tests {
         assert_eq!(clean.len(), MAX_ALERTS);
         assert_eq!(clean[0].symbol, "BTCUSD");
         assert!(clean.iter().all(|a| a.price.is_finite()));
+        let ids: HashSet<u64> = clean.iter().map(|a| a.id).collect();
+        assert_eq!(ids.len(), clean.len(), "ids must be unique");
+        assert!(clean.iter().all(|a| a.updated_at > 0));
     }
 
     #[test]
@@ -426,5 +617,84 @@ mod tests {
         };
         broken.sanitize();
         assert_eq!(broken.trim_end_ms, 0);
+    }
+
+    #[test]
+    fn old_alert_json_migrates_with_identity() {
+        let text = r#"{"alerts":[{"symbol":"BTCUSD","price":47000.0,"condition":"Above","triggered":false}],
+            "telegram_enabled":false,"telegram_token":null,"telegram_chat_id":null}"#;
+        let mut config: Config = serde_json::from_str(text).expect("old config parses");
+        config.sanitize();
+        assert_eq!(config.alerts.len(), 1);
+        let alert = &config.alerts[0];
+        assert_eq!(alert.kind, AlertKind::Price);
+        assert!(alert.id > 0);
+        assert!(alert.updated_at > 0);
+        assert_eq!(config.language, Language::System);
+        assert_eq!(config.vibration, VibrationPattern::Default);
+        assert!(!config.chart_ma);
+    }
+
+    #[test]
+    fn percent_alert_threshold_and_hit() {
+        let mut alert = Alert::new("BTCUSD", 5.0, Condition::Above);
+        alert.kind = AlertKind::Percent;
+        alert.baseline = 100.0;
+        assert!((alert.threshold() - 105.0).abs() < 1e-9);
+        assert!(!alert.is_hit(104.9));
+        assert!(alert.is_hit(105.1));
+
+        alert.condition = Condition::Below;
+        assert!((alert.threshold() - 95.0).abs() < 1e-9);
+        assert!(alert.is_hit(94.9));
+        assert!(!alert.is_hit(95.1));
+    }
+
+    #[test]
+    fn percent_alert_without_baseline_is_dropped() {
+        let mut bad = Alert::new("BTCUSD", 2.0, Condition::Above);
+        bad.kind = AlertKind::Percent;
+        bad.baseline = 0.0;
+        let mut too_big = Alert::new("BTCUSD", 250.0, Condition::Above);
+        too_big.kind = AlertKind::Percent;
+        too_big.baseline = 10.0;
+        assert!(sanitize_alerts(vec![bad, too_big]).is_empty());
+    }
+
+    #[test]
+    fn backup_round_trip_and_raw_config_import() {
+        let mut config = Config::default();
+        config.watchlist = vec!["ETHUSD".to_string()];
+        config.language = Language::Bahasa;
+        config.vibration = VibrationPattern::Pulse;
+        config.chart_ma = true;
+        config.telegram_enabled = true;
+        config.telegram_token = Some("123:abc".to_string());
+        config.telegram_chat_id = Some("999".to_string());
+        let mut alert = Alert::new("ethusd", 3.0, Condition::Below);
+        alert.id = 7;
+        alert.kind = AlertKind::Percent;
+        alert.baseline = 2500.0;
+        alert.once = true;
+        alert.updated_at = 12345;
+        config.alerts = vec![alert];
+        config.sanitize();
+
+        let json = config.to_backup_json();
+        let imported = Config::parse_backup(&json).expect("backup imports");
+        assert_eq!(imported.watchlist, vec!["ETHUSD"]);
+        assert_eq!(imported.language, Language::Bahasa);
+        assert_eq!(imported.vibration, VibrationPattern::Pulse);
+        assert_eq!(imported.alerts.len(), 1);
+        assert_eq!(imported.alerts[0].id, 7);
+        assert!(imported.alerts[0].once);
+        assert_eq!(imported.telegram_token.as_deref(), Some("123:abc"));
+
+        let raw = r#"{"alerts":[],"telegram_enabled":false,"telegram_token":null,"telegram_chat_id":null,"watchlist":["SOLUSD"]}"#;
+        let raw_cfg = Config::parse_backup(raw).expect("raw config imports");
+        assert_eq!(raw_cfg.watchlist, vec!["SOLUSD"]);
+
+        assert!(Config::parse_backup("not json").is_err());
+        assert!(Config::parse_backup(r#"{"format":"other","config":{}}"#).is_err());
     }
 }

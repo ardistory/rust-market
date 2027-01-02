@@ -9,41 +9,79 @@ metadata:
 
 Android (.apk, `dev.rustmarket`) + desktop price-alert app written in Rust with the CPUI 0.4.3 UI
 framework. Quotes from https://biquote.io/ (no API key). Features: live quotes & 1H sparklines,
-price alerts (vibrate, screen-on, full-screen alert, optional sound), alert history, pair search,
-custom watchlist, custom alert ringtone (file, duration, Instagram-style waveform trim),
-chart style (area/candles). Telegram integration is **not** implemented (only listed as an old
-"next step").
+price and percent alerts (Above/Below, Once/Repeat, snooze/dismiss, alert history, vibration
+patterns, volume escalation, optional sound, Telegram delivery), pair search, custom watchlist,
+custom alert ringtone (file, duration, Instagram-style waveform trim), chart style (area/candles),
+MA20/MA50 + RSI(14) indicators, chart zoom/pan/more intervals, English/Bahasa Indonesia UI,
+backup/restore, Android home-screen widgets and adaptive polling.
 
 ## Current Version & Deliverables
 
-- Version 0.3.0 (versionCode 8) = Instagram-style waveform trim slider for the custom alert
-  ringtone (draggable start/end handles, slide whole clip, 240-bucket waveform extracted on
-  Android, trimmed clip loops until ring duration). Builds on 0.2.1 (alarm-stream
-  `AudioAttributes.USAGE_ALARM` → `STREAM_ALARM`, audible in DND when alarms allowed). targetSdk 36,
-  compileSdk 36, minSdk 26, 16 KB page-size aligned. Local outputs: `dist\rust-market-0.3.0.apk`,
-  `dist\rust-market-0.3.0.aab` (arm64-v8a + x86_64) and
-  `dist\rust-market-0.3.0-windows-x64.exe`. Earlier builds: 0.1.0, 0.1.1, 0.1.2, 0.1.3
-  (versionCode 4, Play-target baseline), 0.1.4 (versionCode 5, `:monitor` isolation),
-  0.2.0 (versionCode 6, pair-removal confirmation dialog + anti-crash hardening),
-  0.2.1 (versionCode 7, DND alarm-stream audio).
+- Version 0.4.0 (versionCode 9) = full post-0.3.0 roadmap release: alert UX (snooze/dismiss,
+  history, once/percent alerts), backup/restore, home-screen widgets (2x1 and 4x2), Telegram
+  alerts + English/Bahasa Indonesia localization + vibration patterns/volume escalation, chart
+  indicators (MA20/MA50 + RSI14)/zoom/pan/more intervals, adaptive polling (15s live / 30s alerts
+  / 60s idle), and desktop parity (Telegram test message, native dialogs, alert history/state).
+  Builds on 0.3.0 (versionCode 8, waveform trim slider + DND alarm stream). targetSdk 36,
+  compileSdk 36, minSdk 26, 16 KB page-size aligned. Local outputs:
+  `dist\rust-market-0.4.0.apk`, `dist\rust-market-0.4.0.aab` (arm64-v8a + x86_64) and
+  `dist\rust-market-0.4.0-windows-x64.exe`. Earlier builds: 0.1.0–0.1.4 (versionCodes 1–5),
+  0.2.0 (versionCode 6), 0.2.1 (versionCode 7), 0.3.0 (versionCode 8).
 - GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`), releases
-  `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.2.0`, `v0.2.1` and `v0.3.0` (Android APK + AAB + Windows x64 exe). APKs/AABs/exes are
-  gitignored and published only as Release assets. Auth for pushes/API: token from
-  `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed ephemerally via
-  `GIT_CONFIG_*` env vars (never stored in remote/config).
+  `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.2.0`, `v0.2.1`, `v0.3.0` and `v0.4.0` (Android APK + AAB +
+  Windows x64 exe). APKs/AABs/exes are gitignored and published only as Release assets. Auth for
+  pushes/API: token from `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed
+  ephemerally via `GIT_CONFIG_*` env vars (never stored in remote/config).
 - Play Store preparation: listing text + Console checklist in `store/listing.md`; icon
   `store/icon-512.png` (512x512 ARGB), feature graphic `store/feature-graphic.png` (1024x500
   RGB); `docs/index.html` and `docs/privacy.html` served via GitHub Pages (branch `main`, `/docs`):
   <https://ardistory.github.io/rust-market/> and
   <https://ardistory.github.io/rust-market/privacy.html>. **Not yet published on Play**; user must
   own/verify Play Console account, supply public contact email, record FGS declaration video,
-  upload `rust-market-0.3.0.aab`.
+  upload `rust-market-0.4.0.aab`.
 - Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
   (signs with `android/keystore.properties` if present). `cpui.abis` in `android/gradle.properties`
-  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.3.0.{apk,aab}`.
+  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.4.0.{apk,aab}`.
 - Desktop build: `cargo build --release` → `target\release\rust-market.exe`; copies to
-  `dist\rust-market-0.3.0-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
+  `dist\rust-market-0.4.0-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
   window `RustMarket` responding); full desktop UI interaction limited.
+
+## Features Implemented in 0.4.0
+
+- **Alert model** (`src/config.rs`): `Alert` now carries `id`, `kind` (`Price` | `Percent`),
+  `baseline`, `once`, `updated_at` besides symbol/price/condition/triggered/decimals. Runtime keys
+  are `id|updated_at` (mirrored in Java `Alert.key()`); edits bump `updated_at` so stale
+  trigger/snooze state is ignored. Percent alerts compare `(price-baseline)/baseline*100` against
+  magnitude (max 100%). `MAX_PERCENT`, sanitize assigns ids/updated_at and drops invalid alerts.
+- **Alert UX**: Once alerts persist a `fired_once` mark; Repeat alerts re-arm on cross-back.
+  Notifications/actions localized: Stop sound / Snooze 15m / Dismiss, full-screen alert adds
+  Snooze 1h; snoozes expire automatically (1..24h). Expired snoozes clear `triggered` so a still-hit
+  repeat alert rings again; once alerts never re-fire. Alert history `alert_history.json` cap 200.
+- **Persistence**: `alert_state.json` `{triggered, fired_once, snoozed}`; `alert_history.json`;
+  `widget.json` `{updatedAt, language, entries}`; `import-pending.json`; `telegram-test.json`
+  `{ok, message, at}`. Backup format `BackupFile {format:"rust-market-backup", version:1,
+  exported_at, app_version, config}`; `parse_backup` accepts envelope or raw config, 2 MiB cap.
+- **Telegram**: `TelegramSender.java` async Bot API `sendMessage` from the monitor service;
+  Settings fields for enable/token (masked)/chat ID and Test message. Token redacted from logs.
+  Desktop test message uses a ureq thread writing `telegram-test.json`.
+- **Localization**: `src/i18n.rs` (`Lang::{En,Id}`, `Language::{System,English,Bahasa}` resolved
+  from `cpui::preferred_languages`; `in`/`id` -> Bahasa) and Java mirror `L10n.java` for
+  notifications/actions/status/widgets. Applies immediately without restart.
+- **Charts**: `src/chart.rs` adds SMA20/SMA50 overlays, Wilder RSI(14) sub-panel (`RSI_HEIGHT`),
+  zoom window (min `MIN_VIEW_BARS`=12 bars), pinch/button zoom, pan mode, prev/next chevrons,
+  crosshair alert action, intervals 5m/15m/30m/1H/4H/1D. Settings toggles `chart_ma`, `chart_rsi`.
+- **Audio/feedback**: vibration patterns Default/Pulse/Long/Off; optional volume escalation
+  0.2→1.0 over up to 15s via `USAGE_ALARM`; preview/stop retained.
+- **Widgets (Android)**: `WatchlistWidgetSmall` 2x1 and `WatchlistWidgetLarge` 4x2, shared
+  `WidgetRenderer` (cached quotes in `widget.json`, refresh button, tap opens app, localized
+  placeholders); updated by `AlertService` poll and manual refresh.
+- **Adaptive polling**: Rust and Java use 15s while live quotes are present, 30s with alerts in
+  closed markets, 60s idle; sparkline/catalogue caches unchanged.
+- **Backup/restore**: Android `PlatformBridge` document pickers (export/import, 2 MiB cap,
+  `import-pending.json` staging for Rust); desktop native `FileDialog` for backup/ringtone;
+  shared sanitize/save path; monitors reload config.
+- **Desktop parity**: same settings, chart indicators/zoom/pan, alert history/state, Telegram
+  test, native file dialogs, adaptive polling. Widgets/audio playback remain Android-only.
 
 ## Features Implemented in 0.1.2
 
@@ -114,21 +152,30 @@ rust-market/
 ├── src/
 │   ├── main.rs             # desktop entry
 │   ├── lib.rs              # modules; android_main(): set_data_dir → android::init(app) → cpui::run(...)
-│   ├── app.rs              # AppState, all CPUI UI/state (watchlist, search, drawers, alerts, chart style, ringtone UI, fetch threads)
-│   ├── alert.rs            # Alert, Condition (Above/Below)
+│   ├── app.rs              # AppState, all CPUI UI/state (watchlist, search, drawers, alerts, chart, ringtone, settings/backup/Telegram/history)
+│   ├── alert.rs            # legacy alert helpers
 │   ├── biquote.rs          # BiquoteClient (latest, ohlc, symbols), cache
-│   ├── chart.rs            # price_chart (area/candles), hit-test helpers
+│   ├── chart.rs            # price_chart (area/candles), MA20/MA50, RSI(14), zoom/pan window, hit-test helpers
 │   ├── waveform.rs         # trim math (effective_range/grab_at/drag_range) + waveform painter + tests
-│   ├── config.rs           # Config, ChartStyle, RingtoneSettings (trim_start_ms/trim_end_ms), RingtoneMeta (waveform/attached_at), normalize_symbol, import_ringtone
-│   └── android.rs          # JNI calls to dev.rustmarket.RingtoneBridge (Android only)
+│   ├── config.rs           # Config, Alert/AlertKind, Language, VibrationPattern, ChartStyle, BackupFile/parse_backup, sanitize, RingtoneSettings/Meta, atomic_write
+│   ├── history.rs          # alert_state.json + alert_history.json shared with the service (cap 200)
+│   ├── i18n.rs             # English / Bahasa Indonesia strings and locale resolution
+│   └── android.rs          # JNI calls to dev.rustmarket.RingtoneBridge and PlatformBridge (Android only)
 ├── android/app/src/main/
-│   ├── AndroidManifest.xml # MainActivity (NativeActivity subclass, configChanges list), AlertActivity (UI process), AlertService + BootReceiver (:monitor process, stopWithTask=false)
+│   ├── AndroidManifest.xml # MainActivity (NativeActivity subclass, configChanges list), AlertActivity (UI process), AlertService + BootReceiver (:monitor process, stopWithTask=false), widget receivers
 │   └── java/dev/rustmarket/
-│       ├── MainActivity.java     # onActivityResult → RingtoneBridge; UI-process-only onDestroy exit
-│       ├── RingtoneBridge.java   # pickAudio/import + preview/stop static JNI targets
-│       └── AlertService.java     # foreground service in :monitor, alert/preview ringtone, timeout, alert decimals, cross-process stop intent
+│       ├── MainActivity.java     # onActivityResult → RingtoneBridge/PlatformBridge; UI-process-only onDestroy exit
+│       ├── AlertActivity.java    # full-screen alert over lock screen (Snooze 1h / Dismiss / Open)
+│       ├── RingtoneBridge.java   # pickAudio/import + preview/stop/ensureWaveform static JNI targets
+│       ├── PlatformBridge.java   # backup export/import pickers, widget refresh, bridge to Rust UI
+│       ├── TelegramSender.java   # async Telegram Bot API sendMessage, token redaction
+│       ├── L10n.java             # Java mirror of English/Bahasa strings for the monitor service
+│       ├── WidgetRenderer.java   # shared widget rendering + widget.json cache + quote fetch
+│       ├── WatchlistWidgetSmall.java / WatchlistWidgetLarge.java # 2x1 / 4x2 AppWidgetProviders
+│       └── AlertService.java     # foreground service in :monitor: adaptive poll, alerts, snooze/dismiss, ringtone/volume/vibration, history, Telegram, widgets, localized notifications
+├── android/app/src/main/res/     # widget layouts, drawables, xml provider info, strings/values
 ├── memory/                 # this file + build-toolchain-fixes.md
-├── dist/                   # release APKs
+├── dist/                   # release APK/AAB/EXE (gitignored)
 └── scripts/                # helper probes (node WS etc.)
 ```
 
@@ -200,16 +247,12 @@ rust-market/
   `adb shell dumpsys audio | Select-String 'state:started'`.
 - Test audio file: `S:\Downloads\cache\opencode\test_ringtone.wav` (75 s, 8 kHz tones), also on emulator
   `/sdcard/Download/test_ringtone.wav` (picked via DocumentsUI → `custom_ringtone.wav`, durationMs 75000).
-- Current emulator persisted state (2027-01-02 after 0.3.0 tests): watchlist default minus BTCUSD
-  (XAUUSD, USTEC, USOIL, EURUSD, GBPUSD), chart_style Area, ringtone settings custom track with
-  `music.wav` attached (`custom_ringtone.wav`, 6 s amplitude-burst WAV generated at
-  `%LOCALAPPDATA%\Temp\opencode-adb\music.wav`, pushed to `/sdcard/Download/music.wav`; trim
-  1366..4472 ms, waveform 240 buckets), alerts: BTCUSD Above 1.00 and BTCUSD Below 47173.33 (both
-  triggered; kept after removing BTCUSD from watchlist). Installed package is the release-signed
-  0.3.0 APK (versionCode 8).
-  Triggered-alert state lives in Java SharedPreferences `KEY_TRIGGERED` (`SYMBOL|Above|price`) in
-  the `:monitor` process so a triggered alert does not retrigger until price crosses back; use new
-  values to test.
+- Current emulator state (2027-01-02 after 0.4.0 tests and `pm clear dev.rustmarket`): fresh
+  defaults (English/System, default six-pair watchlist, no alerts, no custom ringtone, chart Area
+  without indicators), release-signed 0.4.0 APK installed (versionCode 9), POST_NOTIFICATIONS
+  granted, USE_FULL_SCREEN_INTENT appop allow, battery whitelist; `:monitor` pid running with
+  foreground notification 1001 "Rust Market is running" / "Active · no alerts set". Old widget
+  instances from earlier tests may remain on the Pixel Launcher home until refreshed/removed.
 
 ### Verified on Emulator (0.1.2)
 
@@ -283,6 +326,55 @@ rust-market/
   DND restored to off (`mInterruptionFilter=1`). No `FATAL EXCEPTION`/`ANR in` in logcat.
 - Screenshots: `%LOCALAPPDATA%\Temp\opencode-adb\{settings1..5,persist,music_attached,music_trimmed}.png`;
   `docs/screenshots/settings.png` updated to the trimmed waveform capture (`music_trimmed.png`).
+
+### Verified on Emulator API 36 / 16 KB pages (0.4.0 — full roadmap release)
+
+- Rust: `cargo test --lib --offline` 19/19 pass (config/backup/sanitize, atomic writes, waveform,
+  percent/alert key/hit logic, history helpers). `cargo build --release` clean, zero warnings
+  (`AUDIO_FILTER` desktop-gated); desktop smoke: launched
+  `dist\rust-market-0.4.0-windows-x64.exe` with temp APPDATA, window `RustMarket` responsive
+  (63.4 MB), wrote `rust-market\config.json` (487 bytes) and `symbols.json` (91,417 bytes), closed
+  cleanly.
+- Android: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
+  BUILD SUCCESSFUL (final build 14:07, 0 warnings in cargo; Javac deprecation note only).
+  `dist\rust-market-0.4.0.apk` (13,029,355 bytes, sha256
+  `5F994F8674400E9AA53A149DCCA02B7263A68ADE73F2DEB6FBD49F1D0F399A40`),
+  `dist\rust-market-0.4.0.aab` (5,749,153 bytes, sha256
+  `42DBAE1F15EC1CAB3E1844B1BB037A15F5B3028B747FFD545456A5B5E74E090B`) and
+  `dist\rust-market-0.4.0-windows-x64.exe` (6,287,360 bytes, sha256
+  `A570592FF3338668BF5A21A0815FF566AA11BD8E06F1A6CDC58809F89C0B1948`). `bundletool validate`
+  exit 0 (arm64-v8a + x86_64, widget resources present); `apksigner verify` cert SHA-256
+  `2d672b460f84afc01d5b851136d4139afd960f0c23ff4042c78bae72ff203b6d`. Installed package reports
+  versionCode=9, versionName=0.4.0, minSdk 26, targetSdk 36 on API 36 / PAGE_SIZE 16384.
+- Emulator checks (release APK, installed over 0.3.0):
+  - Alert notification English `BTCUSD percent alert` / `BTCUSD is above 1.00% (now 46925.61)`
+    with Stop sound / Snooze 15m / Dismiss actions; history entry `BTCUSD Above 1.00%` /
+    `Triggered 46925.61`; full-screen alert layout; custom ringtone trim 1366..6000 ms logged and
+    `dumpsys audio` confirmed `usage=USAGE_ALARM`.
+  - Indonesian switch applies immediately to Settings, Alerts, notifications/actions (`Stop suara`,
+    `Tunda 15 mnt`, `Abaikan`), status title `Rust Market berjalan`, widget strings; English switch
+    restores the same.
+  - Telegram test error path: `Unauthorized` shown in UI (and token redacted from logs).
+  - Backup export produced envelope (format/version/config), import of a custom backup restored
+    Bahasa, chart style/indicators, vibration, volume escalation, ringtone trim and alerts, and
+    the monitor reloaded config.
+  - Detail chart: MA20/MA50 overlays + RSI(14) panel, all six intervals, zoom buttons/pinch, pan
+    mode drag, previous/next chevrons, crosshair and alert-from-chart.
+  - Preview/Stop rings via `USAGE_ALARM`; adaptive polling measured ~16.2 s between live quotes
+    (15 s target + dumpsys overhead).
+  - Widgets: 2x1 `BTCUSD 46902.56 -4.89%` and 4x2 four-pair rows rendered on Pixel Launcher;
+    manual refresh updated snapshots and `AppWidgetServiceImpl` logged update broadcasts for ids
+    2 and 3; picker labels `Watchlist (2×1)` / `Watchlist (4×2)`.
+  - No `FATAL EXCEPTION` / `ANR in` in logcat.
+- Snooze fix after initial 0.4.0 build: expired snoozes remove both `snoozed` and `triggered` so a
+  still-hit repeat alert re-arms; `ACTION_SNOOZE` clears `triggered` immediately; once alerts skip
+  permanently after `fired_once`. Final APK/AAB rebuilt and reinstalled; percent alert triggered
+  and actions re-verified.
+- Fresh-state check after `pm clear`: `:monitor` foreground notification `Rust Market is running`
+  / `Active · no alerts set`; default watchlist restored. Screenshots/evidence in
+  `%LOCALAPPDATA%\Temp\opencode-adb\s040-*.png`; final build log
+  `%LOCALAPPDATA%\Temp\opencode-build\gradle-040-final.log`.
+- Minor known quirk: alert-history timestamps render in UTC (`01-02 07:09` for 14:09 +07).
 
 ### Verified on Emulator API 36 / 16 KB pages (0.2.1 — DND alarm stream)
 
@@ -419,8 +511,8 @@ rust-market/
 - Publish on Google Play: requires user Play Console account ($25 + identity verification), public
   contact email, FGS declaration video link (short screen recording: create alert → background →
   alert fires), and for new personal accounts 12 testers opted in for 14 days before production.
-  After production access, upload `dist\rust-market-0.2.1.aab`.
+  After production access, upload `dist\rust-market-0.4.0.aab`.
 - Patch/fork winit Android event loop + CPUI `APP` handling so activity recreation/finish is safe.
 - Desktop runtime UI verification (file dialog import + log output; preview is Android-only).
 - Optional: expand ringtone start options (currently 00:00–15:55), larger catalogue windows.
-- Telegram bot integration (never implemented; old roadmap item).
+- Minor: format alert-history timestamps in local time instead of UTC.

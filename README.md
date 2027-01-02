@@ -18,25 +18,26 @@ Quotes and charts come from the public [biquote.io](https://biquote.io) API — 
 
 Get the latest APK from [**Releases**](https://github.com/ardistory/rust-market/releases/latest):
 
-- `rust-market-0.3.0.apk` - signed release build, version 0.3.0 (versionCode 8)
-- `rust-market-0.3.0-windows-x64.exe` - desktop release build for Windows (x64)
+- `rust-market-0.4.0.apk` - signed release build, version 0.4.0 (versionCode 9)
+- `rust-market-0.4.0.aab` - Android App Bundle for Google Play
+- `rust-market-0.4.0-windows-x64.exe` - desktop release build for Windows (x64)
 - Android APK includes `arm64-v8a` and `x86_64` native libraries
 - Minimum Android 8.0 (API 26), target Android 16 (API 36), 16 KB page size compatible
 - Package: `dev.rustmarket`
 
-Install the APK on a device (`adb install rust-market-0.2.1.apk` or copy it to the phone and open
+Install the APK on a device (`adb install rust-market-0.4.0.apk` or copy it to the phone and open
 it). The APK is signed with a self-generated release key, so allow installation from unknown
 sources if Android asks. Run the desktop executable directly on Windows 10/11 x64 (no installer).
 The repo itself does not contain binaries; they are attached to Releases.
 
 ## Google Play
 
-Version 0.3.0 is the current Play-target build: target SDK 36, 16 KB native page alignment,
-predictive back, background monitor isolated in its own process, hardened against crashes and
-corrupt state, alert audio routed to the Android alarm stream so alerts stay audible in
-Do Not Disturb when alarms are allowed, and an Instagram-style waveform trimmer for the custom
-alert ringtone. The store graphics and privacy policy live in this
-repository. See
+Version 0.4.0 is the current Play-target build (versionCode 9): target SDK 36, 16 KB native page
+alignment, predictive back, background monitor isolated in its own process, hardened against
+crashes and corrupt state, alarm-stream alert audio, Instagram-style waveform ringtone trimmer,
+snooze/dismiss actions, percent and one-shot alerts, alert history, home-screen widgets, Telegram
+alerts, English/Bahasa Indonesia UI, chart indicators with zoom/pan, backup/restore and adaptive
+polling. The store graphics and privacy policy live in this repository. See
 [`store/listing.md`](store/listing.md) for the listing text, declaration answers and Play Console
 checklist. Publishing on Google Play requires the account owner's Play Console account.
 
@@ -54,33 +55,55 @@ checklist. Publishing on Google Play requires the account owner's Play Console a
   Cancel / Remove) appears before the pair is deleted; existing price alerts for that pair are
   kept.
 - Live price, bid/ask, daily change, market state (`LIVE` / `CLOSED`), and a 1H sparkline on every
-  card. Quotes refresh every 15 seconds; sparkline history refreshes every 5 minutes.
+  card. Polling is adaptive: 15 seconds while live quotes are present, 30 seconds with alerts but
+  closed markets, and 60 seconds when idle. Sparkline history refreshes every 5 minutes.
 
 ### Charts & alerts
 
-- Tap a card to open the **detail sheet**: day high/low, bid/ask, 15m / 1H / 4H / 1D intervals,
-  crosshair readout, and a **chart style switch** between **Area line** and **Candlestick**.
+- Tap a card to open the **detail sheet**: day high/low, bid/ask, **5m / 15m / 30m / 1H / 4H / 1D**
+  intervals, crosshair readout, and a **chart style switch** between **Area line** and
+  **Candlestick**.
+- **Indicators (0.4.0)**: optional **MA20 / MA50** overlays and a **Wilder RSI(14)** sub-panel,
+  toggled in Settings and persisted.
+- **Zoom & pan (0.4.0)**: zoom in/out buttons, pinch-to-zoom on touch screens, a **Pan** toggle for
+  dragging the chart, and reset to the full series. The minimum window is 12 bars; zoomed charts
+  show previous/next chevrons for stepping through history.
 - The chart style can also be changed in Settings; the choice is saved.
-- Create **price alerts** from a card, from the detail sheet (including a chosen price from the
-  chart), or from the Alerts tab. Alerts are `Above` or `Below` a target price, are stored locally,
-  and show a `Triggered` state until the price crosses back.
-- Alerts fire on every refreshed quote (15-second polling). On Android, a triggered alert:
-  - posts a notification with a **Stop sound** action,
+- Create alerts from a card, from the detail sheet (including a chosen price from the chart), or
+  from the Alerts tab:
+  - **Price alerts**: `Above` or `Below` a target price.
+  - **Percent alerts (0.4.0)**: `Above` or `Below` a percentage move from the live quote sampled
+    when the alert is created (the baseline is shown as `Baseline <price>`, e.g. `1%`, up to
+    ±100%). Editing an alert keeps its id and baseline.
+  - **Once / Repeat (0.4.0)**: **Once** fires a single time and stays consumed until edited;
+    **Repeat** re-arms when price crosses back.
+  - Alerts show `Monitoring`, `Snoozed Nm`, or `Triggered`, and can be edited in place.
+- On Android, a triggered alert:
+  - posts a notification with **Stop sound**, **Snooze 15m** and **Dismiss** actions (plus
+    `Snooze 1h` on the full-screen alert),
   - wakes the screen and shows a **full-screen alert** over the lock screen (`OPEN RUST MARKET` /
-    `DISMISS`),
-  - vibrates and plays the alert ringtone on the Android alarm stream (audible in Do Not Disturb
-    when the DND policy allows alarms),
-  - keeps running in a dedicated `:monitor` process: swiping the app away from Recents or
-    closing the UI does not stop the foreground monitor or remove its status notification,
+    `SNOOZE` / `DISMISS`),
+  - vibrates using the selected pattern and plays the alert ringtone on the Android alarm stream
+    (audible in Do Not Disturb when the DND policy allows alarms), optionally ramping volume from
+    20% to 100% over up to 15 seconds,
+  - sends a Telegram message when Telegram alerts are enabled,
+  - records the trigger in **Alert history** (up to 200 entries, newest last; clearable),
+  - keeps running in a dedicated `:monitor` process: swiping the app away from Recents or closing
+    the UI does not stop the foreground monitor or remove its status notification,
   - is restored after reboot (`BootReceiver`, also in `:monitor`) and restarts with `START_STICKY`.
 - Alert prices are formatted with each symbol's decimals (built-in pairs, catalogue digits, or a
   sensible default for custom symbols).
+- Alert runtime state (triggered, once-consumed, snoozed) lives in `alert_state.json`; snoozes
+  expire automatically and are capped at 24 hours.
 
 ### Custom alert ringtone
 
 Open **Settings** (sliders icon in the header) to configure:
 
-- **Chart style**: Area line or Candlestick.
+- **Language (0.4.0)**: `System`, `English`, or `Bahasa Indonesia`; applies immediately to the
+  app, notifications, monitor status and full-screen alert. `System` picks Bahasa for `in`/`id`
+  device locales and English otherwise.
+- **Chart**: style, **Moving averages (MA20 / MA50)**, and **RSI (14)** indicators (0.4.0).
 - **Sound**: `System default` or `Custom track`.
 - **Audio file**: pick any audio file with the system file picker. On Android the file is copied
   into app storage, so the alert keeps working if the original file is moved or the temporary picker
@@ -93,12 +116,65 @@ Open **Settings** (sliders icon in the header) to configure:
   clip loops until this duration elapses, then the alert sound stops.
 - **Preview** and **Stop** buttons (Android) to audition the trimmed ringtone looping with the
   current settings without waiting for an alert.
+- **Vibration (0.4.0)**: `Default`, `Pulse`, `Long`, or `Off`.
+- **Volume escalation (0.4.0)**: starts alerts at 20% volume and ramps to full over up to 15
+  seconds.
+- **Telegram alerts (0.4.0)**: enable delivery, enter a bot token (masked, with reveal) and chat
+  ID, and send a **Test message** that reports success or the Telegram API error.
+- **Backup & restore (0.4.0)**: export the whole config (watchlist, alerts, chart, ringtone,
+  language, notification, Telegram settings) to a JSON file via the system document picker, or
+  import a backup file or a raw `config.json`. Imports are sanitized; invalid entries are dropped.
 - The trim is saved when the handle is released. Attaching a new audio file resets the trim to the
   whole track. Configs from 0.2.1 with `start_sec` migrate to a trim starting at that second and
   running to the end of the track. Tracks without decodable audio (e.g. MIDI) still play with the
   full-track clip shown as a flat baseline.
 - If no file is attached, custom sound is disabled, or playback fails, the app falls back to the
   system default ringtone.
+
+### Telegram alerts (0.4.0)
+
+Enable **Send alerts to Telegram** in Settings, paste a bot token from [@BotFather](https://t.me/BotFather)
+and the target chat ID, then tap **Test message**. Triggered alerts are sent with the alert text
+(condition, threshold, current price) through the Telegram Bot API; failures are logged without
+exposing the token and never block the local notification. Telegram delivery runs from the Android
+monitor service; the desktop build supports the same test message and settings fields.
+
+### Backup & restore (0.4.0)
+
+**Export backup** writes `rust-market-backup.json`:
+
+```json
+{
+  "format": "rust-market-backup",
+  "version": 1,
+  "exported_at": 1798872000000,
+  "app_version": "0.4.0",
+  "config": { "...": "full Config object" }
+}
+```
+
+**Import backup** accepts this envelope or a raw `config.json`, up to 2 MiB. The file is parsed,
+sanitized (unique alert ids, dropped invalid alerts and symbols, clamped trim), saved atomically and
+picked up immediately by the monitor service. On Android the picker result is staged in
+`import-pending.json` and read by the UI; on desktop the native file dialog is used directly.
+
+### Home-screen widgets (0.4.0, Android)
+
+- **Watchlist 2×1**: shows the first watchlist pair with price, daily change and a refresh button.
+- **Watchlist 4×2**: shows up to four watchlist pairs with prices, changes and last-update time.
+- Both widgets read the watchlist and language from the current config, fetch live quotes in a
+  background thread, persist the snapshot atomically to `widget.json`, and are refreshed by the
+  monitor service on every successful poll. Tapping refresh re-fetches quotes immediately; tapping
+  the widget opens Rust Market. Green/red changes and `—` placeholders for unavailable prices are
+  localized.
+
+### Desktop parity (0.4.0)
+
+The desktop build shares the same watchlist, charts, indicators, zoom/pan, percent/once alerts,
+alert history, Telegram settings/test, backup export/import with native file dialogs, language
+selection, vibration/volume settings (stored for parity; audio playback is Android-only) and
+adaptive polling. Home-screen widgets are Android-only. Alert popups on desktop are shown in-app
+and appended to `alert_history.json`.
 
 ### Do Not Disturb & alarm audio (0.2.1)
 
@@ -112,12 +188,15 @@ Open **Settings** (sliders icon in the header) to configure:
 
 ### Other
 
-- Light/dark theme toggle, manual refresh, local persistence of watchlist, alerts, chart style and
-  ringtone settings.
+- Light/dark theme toggle, manual refresh, local persistence of watchlist, alerts, chart style,
+  indicators, language, alert/notification settings, Telegram settings and ringtone settings.
+- Localized English / Bahasa Indonesia UI, notifications, monitor status and full-screen alert
+  via `src/i18n.rs` with a Java mirror (`L10n.java`) for the service process.
 - Predictive back navigation: back closes open drawers/sheets; back on the main screen exits to
   the launcher while the alert monitor keeps running in the background.
 - Desktop build shares the UI and uses a native file dialog to attach a ringtone file; audio
-  preview/playback is implemented on Android only.
+  preview/playback is implemented on Android only. Desktop supports alert history, Telegram test,
+  backup export/import, chart indicators/zoom/pan and adaptive polling.
 
 ### Anti-crash hardening (0.2.0+)
 
@@ -142,10 +221,13 @@ notifications, the foreground alert service, full-screen alert activity, and aud
 | biquote endpoint | Used for |
 | --- | --- |
 | `GET /api/latest?symbols=A&symbols=B…` | Latest quotes for every watchlist pair (one request) |
-| `GET /api/{symbol}/ohlc?interval=…&limit=…` | Sparklines (`1h`, 48 bars) and detail charts (`15m`/`1h`/`4h`/`1d`, 96 bars) |
+| `GET /api/{symbol}/ohlc?interval=…&limit=…` | Sparklines (`1h`, 48 bars) and detail charts (`5m`/`15m`/`30m`/`1h`/`4h`/`1d`, 96 bars) |
 | `GET /api/symbols?quotedWithinDays=7` | Symbol catalogue for the Add pair drawer (cached for 24 hours) |
 
-The SignalR WebSocket hub is not used; alerts are evaluated against the 15-second quote refresh.
+The SignalR WebSocket hub is not used; alerts are evaluated against the adaptive quote refresh
+(15 s live / 30 s closed-with-alerts / 60 s idle). Android also posts Telegram messages with
+`https://api.telegram.org/bot<token>/sendMessage` when Telegram alerts are enabled.
+The chart indicators are client-side: SMA20/SMA50 and Wilder RSI(14) over the fetched bars.
 See `memory/project-overview.md` for more detailed architecture and testing notes.
 
 ## Data files
@@ -157,10 +239,15 @@ Everything is stored in the app's private data directory under `rust-market/`:
 
 | File | Purpose |
 | --- | --- |
-| `config.json` | Watchlist, alerts, chart style, ringtone settings |
+| `config.json` | Watchlist, alerts, chart style/indicators, language, ringtone, vibration, Telegram settings |
 | `symbols.json` | Cached symbol catalogue (24-hour TTL) |
 | `ringtone.json` | Metadata of the attached custom ringtone: `{"file","name","durationMs","waveform","attachedAt"}` |
 | `custom_ringtone.<ext>` | Copy of the attached audio file |
+| `alert_state.json` | Android monitor runtime state: triggered keys, once-consumed keys, snooze expiry |
+| `alert_history.json` | Triggered alert history, newest last, capped at 200 entries |
+| `widget.json` | Last widget snapshot: `{updatedAt, language, entries:[{symbol,price,decimals,change,live}]}` |
+| `import-pending.json` | Staged backup file written by the Android picker and consumed by the UI |
+| `telegram-test.json` | Last Telegram test result: `{ok, message, at}` |
 
 Example `config.json`:
 
@@ -168,16 +255,33 @@ Example `config.json`:
 {
   "alerts": [
     {
+      "id": 1,
       "symbol": "ETHUSD",
+      "kind": "Price",
       "price": 3000.0,
       "condition": "Above",
+      "baseline": 0.0,
+      "once": false,
       "triggered": false,
+      "updated_at": 1798872000000,
+      "decimals": 2
+    },
+    {
+      "id": 2,
+      "symbol": "BTCUSD",
+      "kind": "Percent",
+      "price": 2.0,
+      "condition": "Above",
+      "baseline": 46872.9,
+      "once": true,
+      "triggered": false,
+      "updated_at": 1798872000001,
       "decimals": 2
     }
   ],
-  "telegram_enabled": false,
-  "telegram_token": null,
-  "telegram_chat_id": null,
+  "telegram_enabled": true,
+  "telegram_token": "123456:ABC…",
+  "telegram_chat_id": "123456789",
   "watchlist": ["BTCUSD", "XAUUSD", "USTEC", "USOIL", "EURUSD", "GBPUSD"],
   "chart_style": "Area",
   "ringtone": {
@@ -186,12 +290,21 @@ Example `config.json`:
     "duration_sec": 15,
     "trim_start_ms": 60000,
     "trim_end_ms": 75000
-  }
+  },
+  "language": "System",
+  "vibration": "Default",
+  "volume_escalation": false,
+  "chart_ma": true,
+  "chart_rsi": true
 }
 ```
 
-`chart_style` is `"Area"` or `"Candles"`. `telegram_*` fields are placeholders from early planning
-and are not used yet.
+`chart_style` is `"Area"` or `"Candles"`, `language` is `"System"`, `"English"` or `"Bahasa"`,
+`vibration` is `"Default"`, `"Pulse"`, `"Long"` or `"Off"`. Alert `kind` is `"Price"` or `"Percent"`
+(`price` is the target level or percentage magnitude; `baseline` is the quote sampled at creation
+for percent alerts). Runtime state keys are `id|updated_at`; edits bump `updated_at` so stale
+trigger/snooze state never carries over. Older configs are migrated on load: ids and edit stamps
+are assigned, malformed alerts and invalid percent values are dropped.
 
 ## Build from source
 
@@ -250,9 +363,9 @@ cargo build --release
 ./target/release/rust-market        # rust-market.exe on Windows
 ```
 
-The 0.3.0 desktop build is published as `rust-market-0.3.0-windows-x64.exe` on the Releases page.
-It uses `%APPDATA%\rust-market\` for config, symbol cache and ringtone files; no installer is
-required.
+The 0.4.0 desktop build is published as `rust-market-0.4.0-windows-x64.exe` on the Releases page.
+It uses `%APPDATA%\rust-market\` for config, symbol cache, alert history and ringtone files; no
+installer is required.
 
 ## Project layout
 
@@ -261,18 +374,20 @@ required.
 │   ├── app.rs          # App state and all CPUI screens/drawers
 │   ├── alert.rs        # Alert condition helpers
 │   ├── biquote.rs      # biquote REST client and symbol cache
-│   ├── chart.rs        # Area/candlestick chart drawing and hit testing
+│   ├── chart.rs        # Area/candles, indicators (MA/RSI), zoom/pan, hit testing
 │   ├── waveform.rs     # Ringtone waveform trim math and canvas drawing
-│   ├── config.rs       # config.json / ringtone files
-│   ├── android.rs      # JNI bridge to RingtoneBridge (Android only)
+│   ├── config.rs       # config.json / backup envelope / alert sanitizing / ringtone files
+│   ├── history.rs      # alert_state.json + alert_history.json shared with the service
+│   ├── i18n.rs         # English / Bahasa Indonesia strings and locale resolution
+│   ├── android.rs      # JNI bridge to RingtoneBridge and PlatformBridge (Android only)
 │   ├── lib.rs          # Module wiring and android_main
 │   └── main.rs         # Desktop entry point
-├── android/            # Gradle project (Java layer + manifest + resources)
+├── android/            # Gradle project (Java layer + manifest + widget resources)
 ├── docs/               # Landing page, privacy policy and README screenshots (GitHub Pages /docs)
 ├── store/              # Play Store icon, feature graphic and listing/declaration checklist
 ├── scripts/            # Small API probe scripts
 ├── memory/             # Development notes and build/test findings
-├── dist/               # Local release APK/AAB output (gitignored; APK uploaded to Releases)
+├── dist/               # Local release APK/AAB/EXE output (gitignored; uploaded to Releases)
 └── Cargo.toml
 ```
 
@@ -297,18 +412,29 @@ required.
 - **Do Not Disturb**: alert audio is routed to the alarm stream and is only audible while the DND
   policy allows alarms and alarm volume is nonzero; Total Silence blocks alarm audio. DND may also
   suppress the full-screen and heads-up alert UI.
+- **Telegram**: delivery requires a valid bot token and chat ID with network access. Telegram is a
+  third-party service; rate limits or outages can delay or drop messages, and delivery failures
+  never block local notifications. The token is stored locally in `config.json` and masked in the
+  UI; it is redacted from logs.
+- **Widgets**: home-screen widgets are Android-only and read the current watchlist from
+  `config.json`; they show the first pair (2×1) or first four pairs (4×2) and update on the
+  monitor poll or manual refresh.
 - **Custom symbols**: symbols not in the catalogue can be added manually, but prices and charts
   only appear if biquote accepts and returns data for that code.
 - **Catalogue coverage**: the Add pair catalogue lists instruments quoted within the last 7 days;
   other instruments have to be added by code.
-- **Limits**: up to 20 watchlist pairs, minimum trim clip 1 second, ring duration up to
+- **Limits**: up to 20 watchlist pairs, up to 200 alerts, percent alerts up to 100%, alert history
+  200 entries, backup files up to 2 MiB, minimum trim clip 1 second, ring duration up to
   300 seconds. Waveform decoding covers the first 20 minutes of a track and is unavailable for
   formats without a decodable audio track (e.g. MIDI).
-- **Desktop**: the desktop target compiles and shares the same UI, but Android is the tested
-  target; custom ringtone playback/preview is Android-only.
+- **Desktop**: the desktop target compiles and shares the same UI; Android remains the primary
+  tested target. Custom ringtone preview/playback, vibration, volume escalation, full-screen
+  alerts, notification actions and home-screen widgets are Android-only; desktop alert popups are
+  shown in-app and recorded in `alert_history.json`. Desktop Telegram alert delivery is limited to
+  the Test message; background alert-to-Telegram delivery runs on Android.
 - biquote.io is a third-party data source; quotes may be delayed, stale, or unavailable, and
-  markets can be closed. Alerts are checked on a 15-second poll and are not guaranteed to catch
-  every price movement.
+  markets can be closed. Alerts are checked on an adaptive poll (15 seconds while live quotes are
+  present) and are not guaranteed to catch every price movement.
 
 ## Disclaimer
 

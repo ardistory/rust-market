@@ -15,7 +15,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Full-screen alert shown over the lock screen when a price alert triggers. */
+/** Full-screen alert shown over the lock screen when an alert triggers. */
 public class AlertActivity extends Activity {
     private static final String TAG = "RustMarketAlert";
 
@@ -51,9 +51,12 @@ public class AlertActivity extends Activity {
     }
 
     private void render(Intent intent) {
-        String symbol = intent.getStringExtra("symbol");
-        String message = intent.getStringExtra("message");
-        String current = intent.getStringExtra("current");
+        L10n l10n = L10n.forContext(this);
+        String symbol = intent != null ? intent.getStringExtra("symbol") : null;
+        String message = intent != null ? intent.getStringExtra("message") : null;
+        String current = intent != null ? intent.getStringExtra("current") : null;
+        String key = intent != null ? intent.getStringExtra(AlertService.EXTRA_KEY) : null;
+        int notifId = intent != null ? intent.getIntExtra(AlertService.EXTRA_NOTIF_ID, -1) : -1;
         if (symbol == null) symbol = "Price Alert";
         if (message == null) message = "A price alert was triggered.";
 
@@ -67,7 +70,7 @@ public class AlertActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView tag = new TextView(this);
-        tag.setText("PRICE ALERT");
+        tag.setText(l10n.alertTag());
         tag.setTextColor(Color.rgb(129, 140, 248));
         tag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         tag.setTypeface(Typeface.DEFAULT_BOLD);
@@ -93,7 +96,7 @@ public class AlertActivity extends Activity {
 
         if (current != null) {
             TextView currentView = new TextView(this);
-            currentView.setText("Current " + current);
+            currentView.setText(l10n.currentPrefix() + current);
             currentView.setTextColor(Color.rgb(52, 211, 153));
             currentView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
             currentView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
@@ -103,7 +106,7 @@ public class AlertActivity extends Activity {
         }
 
         Button open = new Button(this);
-        open.setText("Open Rust Market");
+        open.setText(l10n.openApp());
         open.setTextColor(Color.WHITE);
         open.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         open.setTypeface(Typeface.DEFAULT_BOLD);
@@ -123,8 +126,48 @@ public class AlertActivity extends Activity {
         root.addView(open, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, (int) (52 * density)));
 
+        if (key != null && !key.isEmpty()) {
+            LinearLayout snoozeRow = new LinearLayout(this);
+            snoozeRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rowParams.topMargin = (int) (12 * density);
+
+            Button snooze15 = new Button(this);
+            snooze15.setText(l10n.snooze15());
+            snooze15.setTextColor(Color.rgb(226, 232, 240));
+            snooze15.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            GradientDrawable snoozeBg = new GradientDrawable();
+            snoozeBg.setColor(Color.rgb(30, 41, 59));
+            snoozeBg.setCornerRadius(14 * density);
+            snooze15.setBackground(snoozeBg);
+            snooze15.setOnClickListener(v -> {
+                AlertService.requestSnooze(this, key, 15, notifId);
+                finish();
+            });
+            LinearLayout.LayoutParams leftParams = new LinearLayout.LayoutParams(
+                    0, (int) (50 * density), 1f);
+            leftParams.rightMargin = (int) (6 * density);
+            snoozeRow.addView(snooze15, leftParams);
+
+            Button snooze60 = new Button(this);
+            snooze60.setText(l10n.snooze60());
+            snooze60.setTextColor(Color.rgb(226, 232, 240));
+            snooze60.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            snooze60.setBackground(snoozeBg);
+            snooze60.setOnClickListener(v -> {
+                AlertService.requestSnooze(this, key, 60, notifId);
+                finish();
+            });
+            LinearLayout.LayoutParams rightParams = new LinearLayout.LayoutParams(
+                    0, (int) (50 * density), 1f);
+            rightParams.leftMargin = (int) (6 * density);
+            snoozeRow.addView(snooze60, rightParams);
+            root.addView(snoozeRow, rowParams);
+        }
+
         Button dismiss = new Button(this);
-        dismiss.setText("Dismiss");
+        dismiss.setText(l10n.actionDismiss());
         dismiss.setTextColor(Color.rgb(203, 213, 225));
         dismiss.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         GradientDrawable dismissBg = new GradientDrawable();
@@ -132,7 +175,7 @@ public class AlertActivity extends Activity {
         dismissBg.setCornerRadius(14 * density);
         dismiss.setBackground(dismissBg);
         dismiss.setOnClickListener(v -> {
-            AlertService.requestStopRinging(this);
+            AlertService.requestDismiss(this, key, notifId);
             finish();
         });
         LinearLayout.LayoutParams dismissParams = new LinearLayout.LayoutParams(

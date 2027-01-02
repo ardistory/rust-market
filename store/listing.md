@@ -1,7 +1,7 @@
 # Google Play Store listing — Rust Market
 
-Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.3.0**
-(`dev.rustmarket`, versionCode 8). Nothing in this folder is uploaded automatically; the Play
+Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.4.0**
+(`dev.rustmarket`, versionCode 9). Nothing in this folder is uploaded automatically; the Play
 Console account, the AAB upload and the declarations are completed by the account owner.
 
 ## Build to upload
@@ -9,9 +9,9 @@ Console account, the AAB upload and the declarations are completed by the accoun
 | Item | Value |
 | --- | --- |
 | Package | `dev.rustmarket` |
-| Version | `0.3.0` (versionCode `8`) |
-| Bundle to upload | `dist/rust-market-0.3.0.aab` |
-| APK (GitHub / direct install only) | `dist/rust-market-0.3.0.apk` |
+| Version | `0.4.0` (versionCode `9`) |
+| Bundle to upload | `dist/rust-market-0.4.0.aab` |
+| APK (GitHub / direct install only) | `dist/rust-market-0.4.0.apk` |
 | Min SDK / target SDK | 26 / 36 (Android 16) |
 | Native ABIs | `arm64-v8a`, `x86_64` |
 | 16 KB page alignment | AAB `BundleConfig`: `PAGE_ALIGNMENT_16K`; ELF LOAD segments aligned to `0x4000` |
@@ -44,28 +44,36 @@ LIVE WATCHLIST
 - Follow up to 20 pairs in a custom watchlist.
 - Search the biquote instrument catalogue or add any symbol code manually.
 - See live price, bid/ask, daily change, market status (LIVE or CLOSED) and a 1-hour sparkline on every card.
-- Quotes refresh every 15 seconds.
+- Adaptive polling: 15 seconds while quotes are live, 30 seconds with alerts in closed markets, 60 seconds when idle.
 
 CHARTS
-- Tap any card for a detailed chart with day high/low, bid/ask and 15m, 1H, 4H and 1D intervals.
+- Tap any card for a detailed chart with day high/low, bid/ask and 5m, 15m, 30m, 1H, 4H and 1D intervals.
 - Switch between Area line and Candlestick chart styles.
-- Inspect prices with a crosshair readout.
+- Toggle MA20/MA50 moving averages and a Wilder RSI(14) panel.
+- Zoom with buttons or pinch, pan with a toggle and drag, and measure prices with the crosshair.
 
-PRICE ALERTS THAT WORK IN THE BACKGROUND
-- Set alerts Above or Below any target price.
-- Choose the system ringtone or attach your own audio file as the alert sound.
-- Alert audio plays on the Android alarm stream, so it stays audible in Do Not Disturb when the DND policy allows alarms (keep alarm volume up; Total Silence blocks alarm audio).
-- Trim your custom track with an Instagram-style waveform slider: drag the start and end handles or slide the highlighted clip, then pick how long the alert rings and preview the loop before you need it.
-- When an alert triggers, Rust Market shows a notification with a Stop sound action, vibrates, plays your ringtone and wakes the screen with a full-screen alert (requires full-screen notification permission on Android 14 and newer).
+ALERTS THAT WORK IN THE BACKGROUND
+- Set Price alerts Above or Below a target, or Percent alerts Above or Below a percentage move from the current quote.
+- Choose Once or Repeat; edit alerts in place without losing their baseline.
+- Choose the system ringtone or attach your own audio file, trim it with a waveform slider, and preview the loop.
+- Pick a vibration pattern (Default, Pulse, Long, Off) and optionally ramp alert volume from 20% to full.
+- When an alert triggers: heads-up notification with Stop sound, Snooze 15m and Dismiss, full-screen alert with Snooze 1h, alarm-stream ringtone and optional Telegram message.
+- Alert history keeps the last 200 triggers.
 - A foreground monitor runs in its own process, keeps checking your alerts while the app is in the background or swiped away from Recents, and is restored after reboot.
 
-BUILT FOR ANDROID
-- Light and dark themes.
-- Everything is stored on your device: watchlist, alerts and settings stay in private app storage.
-- No login, no cloud sync, no personal data collection.
+HOME-SCREEN WIDGETS
+- Watchlist 2x1 shows the first pair with price, daily change and refresh.
+- Watchlist 4x2 shows up to four pairs with prices and changes.
+
+MADE FOR YOU
+- English and Bahasa Indonesia, or follow the system language.
+- Export and import a backup file for all settings, alerts and watchlist.
+- Optional Telegram alerts through your own bot token and chat ID.
+- Light and dark themes; everything else stays in private app storage.
+- No login, no cloud sync, no developer server, no personal data collection.
 
 MARKET DATA
-Quotes and charts are provided by biquote.io. Data may be delayed, stale or unavailable, and markets can be closed. Alerts are checked on a 15-second poll and are not guaranteed to catch every price movement.
+Quotes and charts are provided by biquote.io. Data may be delayed, stale or unavailable, and markets can be closed. Alerts are evaluated on an adaptive poll and are not guaranteed to catch every price movement.
 
 Rust Market is an open-source project. Nothing in the app is financial advice. Rust Market is not affiliated with biquote.io or any exchange. Please verify market data before making any decision.
 
@@ -78,9 +86,9 @@ Short description:
 Full description: translate the English block above, keeping the same claims (no accounts, no
 ads, no tracking, biquote.io data source, not financial advice).
 
-### Release notes for 0.3.0 (max 500 characters)
+### Release notes for 0.4.0 (max 500 characters)
 
-> Custom alert ringtones now have an Instagram-style waveform trimmer. Drag the start and end handles or slide the highlighted clip, then preview the trimmed loop. Ring duration and DND alarm audio are unchanged.
+> New in 0.4.0: percent and once alerts, snooze/dismiss actions, alert history, home-screen widgets, optional Telegram alerts, English/Bahasa Indonesia, MA/RSI chart indicators with zoom and pan, more chart intervals, backup and restore, vibration patterns, volume ramp and adaptive polling.
 
 ## Graphic assets
 
@@ -118,12 +126,14 @@ Upload the eight screenshots in the order above. All are real captures from the 
 - **Content rating**: complete the IARC questionnaire; all content categories are "No" (no
   violence, sexuality, drugs, gambling, user-generated content or online interaction). Expected
   result: Everyone / PEGI 3. Target audience: **18 and over** (simplest; avoids Families policy).
-- **Data safety**: no data collected, no data shared. The app has no developer backend, no
-  analytics, no crash SDK, no advertising ID (no `AD_ID` permission) and no account system. The
-  watchlist, alerts and settings are stored on the device. Requests to `biquote.io` send only
-  public symbol codes and standard HTTP request data; this is disclosed in the privacy policy.
-  If Play review requests a revision, declare the minimal network request information rather
-  than adding tracking SDKs.
+- **Data safety**: no developer collection, no developer backend, no analytics, no crash SDK, no
+  advertising ID (no `AD_ID` permission) and no account system. The watchlist, alerts and settings
+  are stored on the device. Requests to `biquote.io` send only public symbol codes and standard
+  HTTP request data; this is disclosed in the privacy policy. Optional Telegram alerts send the
+  alert text and bot token to `api.telegram.org` only when the user enables Telegram and enters
+  their own bot token/chat ID; backup export writes only to the document the user chooses in the
+  system picker. If Play review requests a revision, declare the minimal network request
+  information rather than adding tracking SDKs.
 - **Government apps**: no.
 - **Financial features**: market information and price alerts only — no trading, brokerage,
   payments, lending, crypto exchange/wallet, insurance or financial advice. Answer "No" to
@@ -138,8 +148,10 @@ Upload the eight screenshots in the order above. All are real captures from the 
 - **Foreground service types**: declare `FOREGROUND_SERVICE_SPECIAL_USE` (subtype
   `market_price_alert_monitor`). Suggested text:
   - **Functionality**: "Monitors the user's configured market price alerts in the background by
-    polling biquote.io every 15 seconds and notifies the user when a price crosses the configured
-    level. A persistent status notification shows that the monitor is running."
+    polling biquote.io adaptively (15 seconds while live quotes are present, 30 seconds with
+    alerts in closed markets, 60 seconds when idle) and notifies the user when a price or
+    percentage level is crossed. It also refreshes the user's home-screen watchlist widgets. A
+    persistent status notification shows that the monitor is running."
   - **If deferred**: "If the system delays the service start, background price checks begin later
     and alerts may fire late until the user opens the app again. The app checks alerts while
     open even without the service."
@@ -171,7 +183,7 @@ Upload the eight screenshots in the order above. All are real captures from the 
 2. **Create the app**: Play Console → Create app; app name `Rust Market: Price Alerts`,
    default language English (US), App, Free.
 3. **Upload the AAB**: Testing → Internal testing → Create new release → upload
-   `dist/rust-market-0.3.0.aab` → add release notes → save and roll out to internal testers.
+   `dist/rust-market-0.4.0.aab` → add release notes → save and roll out to internal testers.
    Add your own Google account as an internal tester, install from the Play link and smoke-test
    on a physical device. Remember to add the app to your testers list if you use a different
    account for Play.
@@ -183,13 +195,25 @@ Upload the eight screenshots in the order above. All are real captures from the 
    Collect feedback, fix issues, and upload a new AAB only when needed (versionCode must increase).
 7. **Apply for production access**: Play Console Home/Closed testing → Apply for production;
    complete the questions and submit. Wait for review (normally up to 7 days).
-8. **Production release**: Create a production release with `dist/rust-market-0.3.0.aab`, choose
+8. **Production release**: Create a production release with `dist/rust-market-0.4.0.aab`, choose
    countries, and roll out. A staged rollout (e.g. 20% → 50% → 100%) is optional.
 9. **After publishing**: keep the upload keystore safe for future releases; bump
    `versionCode`/`versionName` in `android/app/build.gradle.kts` for every new AAB.
 
 ## Testing already done (Android 16 / API 36, 16 KB page-size emulator)
 
+- 0.4.0 test: installed release-signed `dist/rust-market-0.4.0.apk` (versionCode 9) over 0.3.0.
+  Verified alert notification actions (Stop sound / Snooze 15m / Dismiss, snooze logged and
+  countdown shown), percent/once alert creation and edit with preserved baseline, alert history
+  clear, localized Indonesian and English UI + notifications/actions, Telegram test error path
+  (`Unauthorized` surfaced in UI and logs), backup export to `Download/rust-market-backup.json`
+  and import from a custom backup (language, chart style/indicators, vibration, volume ramp,
+  trim and alerts restored; config/services reloaded), chart MA20/MA50 + RSI(14), interval
+  switch, zoom buttons + pinch, pan mode drag and prev/next chevrons, preview/stop ringtone on
+  `USAGE_ALARM`, adaptive monitor polling (~15 s with live quotes), and both widgets placed on the
+  Pixel Launcher home screen (2×1 BTCUSD price/change and 4×2 four-pair list) with manual refresh
+  and monitor-driven updates. `cargo test --lib` 19/19; desktop exe launched responsive and wrote
+  fresh config/symbol cache. No FATAL/ANR.
 - 0.3.0 test: installed release-signed `dist/rust-market-0.3.0.apk` (versionCode 8) over 0.2.1.
   The pre-existing attached 15 s WAV had its waveform backfilled automatically (`Waveform backfilled
   for custom_ringtone.wav (240 buckets)`). Settings showed the waveform trimmer with Start / Clip /

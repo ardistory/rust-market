@@ -1,7 +1,7 @@
 # Google Play Store listing — Rust Market
 
-Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.1.3**
-(`dev.rustmarket`, versionCode 4). Nothing in this folder is uploaded automatically; the Play
+Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.1.4**
+(`dev.rustmarket`, versionCode 5). Nothing in this folder is uploaded automatically; the Play
 Console account, the AAB upload and the declarations are completed by the account owner.
 
 ## Build to upload
@@ -9,9 +9,9 @@ Console account, the AAB upload and the declarations are completed by the accoun
 | Item | Value |
 | --- | --- |
 | Package | `dev.rustmarket` |
-| Version | `0.1.3` (versionCode `4`) |
-| Bundle to upload | `dist/rust-market-0.1.3.aab` |
-| APK (GitHub / direct install only) | `dist/rust-market-0.1.3.apk` |
+| Version | `0.1.4` (versionCode `5`) |
+| Bundle to upload | `dist/rust-market-0.1.4.aab` |
+| APK (GitHub / direct install only) | `dist/rust-market-0.1.4.apk` |
 | Min SDK / target SDK | 26 / 36 (Android 16) |
 | Native ABIs | `arm64-v8a`, `x86_64` |
 | 16 KB page alignment | AAB `BundleConfig`: `PAGE_ALIGNMENT_16K`; ELF LOAD segments aligned to `0x4000` |
@@ -56,7 +56,7 @@ PRICE ALERTS THAT WORK IN THE BACKGROUND
 - Choose the system ringtone or attach your own audio file as the alert sound.
 - Pick where playback starts and how long it rings, and preview the sound before you need it.
 - When an alert triggers, Rust Market shows a notification with a Stop sound action, vibrates, plays your ringtone and wakes the screen with a full-screen alert (requires full-screen notification permission on Android 14 and newer).
-- A foreground monitor keeps checking your alerts while the app is in the background, and monitoring is restored after reboot.
+- A foreground monitor runs in its own process, keeps checking your alerts while the app is in the background or swiped away from Recents, and is restored after reboot.
 
 BUILT FOR ANDROID
 - Light and dark themes.
@@ -77,9 +77,9 @@ Short description:
 Full description: translate the English block above, keeping the same claims (no accounts, no
 ads, no tracking, biquote.io data source, not financial advice).
 
-### Release notes for 0.1.3 (max 500 characters)
+### Release notes for 0.1.4 (max 500 characters)
 
-> First Play release. Target Android 16, 16 KB page size support, predictive back and stability fixes. Live quotes, charts, custom watchlist, price alerts and custom alert ringtones.
+> Background monitor now runs in its own process, so the foreground notification and price alerts keep running after swiping the app away from Recents. Improved service recovery against transient errors. Target Android 16, 16 KB page sizes, predictive back.
 
 ## Graphic assets
 
@@ -143,8 +143,9 @@ Upload the eight screenshots in the order above. All are real captures from the 
     and alerts may fire late until the user opens the app again. The app checks alerts while
     open even without the service."
   - **If interrupted**: "If the system stops the service, monitoring pauses until the service is
-    restarted. The sticky service restarts after process death and after reboot; a notification
-    with a Stop sound action and a full-screen alert are shown when an alert fires."
+    restarted. The monitor runs in a separate :monitor process, survives swiping the app from
+    Recents, uses START_STICKY recovery after process death and restarts after reboot; a
+    notification with a Stop sound action and a full-screen alert are shown when an alert fires."
   - **Video**: record a short screen capture (30–60 s) showing: set an alert → leave the app /
     turn the screen off → alert notification/full-screen alert appears. Upload it unlisted
     (YouTube or Google Drive) and paste the link. **TODO: record and add link before submitting.**
@@ -169,7 +170,7 @@ Upload the eight screenshots in the order above. All are real captures from the 
 2. **Create the app**: Play Console → Create app; app name `Rust Market: Price Alerts`,
    default language English (US), App, Free.
 3. **Upload the AAB**: Testing → Internal testing → Create new release → upload
-   `dist/rust-market-0.1.3.aab` → add release notes → save and roll out to internal testers.
+   `dist/rust-market-0.1.4.aab` → add release notes → save and roll out to internal testers.
    Add your own Google account as an internal tester, install from the Play link and smoke-test
    on a physical device. Remember to add the app to your testers list if you use a different
    account for Play.
@@ -181,12 +182,26 @@ Upload the eight screenshots in the order above. All are real captures from the 
    Collect feedback, fix issues, and upload a new AAB only when needed (versionCode must increase).
 7. **Apply for production access**: Play Console Home/Closed testing → Apply for production;
    complete the questions and submit. Wait for review (normally up to 7 days).
-8. **Production release**: Create a production release with `dist/rust-market-0.1.3.aab`, choose
+8. **Production release**: Create a production release with `dist/rust-market-0.1.4.aab`, choose
    countries, and roll out. A staged rollout (e.g. 20% → 50% → 100%) is optional.
 9. **After publishing**: keep the upload keystore safe for future releases; bump
    `versionCode`/`versionName` in `android/app/build.gradle.kts` for every new AAB.
 
-## Testing already done for 0.1.3 (Android 16 / API 36, 16 KB page-size emulator)
+## Testing already done for 0.1.4 (Android 16 / API 36, 16 KB page-size emulator)
+
+- 0.1.4 regression test: installed release-signed `dist/rust-market-0.1.4.apk`; app runs as two
+  processes (`dev.rustmarket` UI + `dev.rustmarket:monitor` foreground service). Swiping the app
+  from Recents killed only the UI process; the `:monitor` process and foreground notification
+  (`id 1001`) stayed alive. A new price alert created just before the swipe triggered 10 seconds
+  after the task was gone (`Alert triggered` in `:monitor`) and both the alert notification (`id
+  2002`, Stop sound action) and foreground notification remained in the panel. Tapping Stop sound
+  kept the service and notifications intact. Back-to-exit also left `:monitor` and notifications
+  running without ANR/crash. After reboot, `BootReceiver` in `:monitor` restarted the foreground
+  service and pending alerts fired before the UI was opened.
+- `bundletool validate` passed on `dist/rust-market-0.1.4.aab`; `Config` shows
+  `uncompressNativeLibraries.alignment = PAGE_ALIGNMENT_16K`; release APK certificate SHA-256 matches
+  the upload certificate above.
+**0.1.3 baseline tests (all still applicable):**
 
 - Installed and launched `dist/rust-market-0.1.3.apk` on a 16 KB page-size API 36 Google Play
   emulator (`rustmarket36`, x86_64): no native crash, UI renders correctly edge-to-edge.

@@ -118,13 +118,26 @@ public class AlertService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP_RING.equals(intent.getAction())) {
             stopRinging();
+            if (!running) {
+                // A stop tap arrived after the monitor process was recreated; do not leave a
+                // headless started service behind.
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
             return START_STICKY;
         }
         Notification status = buildStatusNotification(statusText);
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(NOTIF_STATUS, status, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(NOTIF_STATUS, status);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(NOTIF_STATUS, status, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(NOTIF_STATUS, status);
+            }
+        } catch (RuntimeException e) {
+            // E.g. ForegroundServiceStartNotAllowedException: fail quiet instead of crashing.
+            Log.e(TAG, "Could not start foreground monitor: " + e.getMessage());
+            stopSelf(startId);
+            return START_NOT_STICKY;
         }
         running = true;
         if (worker == null || !worker.isAlive()) {
@@ -141,14 +154,37 @@ public class AlertService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Recents swipe removes only the UI task; the foreground monitor lives in :monitor.
+        Log.i(TAG, "Task removed; monitor stays in foreground");
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         running = false;
+        Thread current = worker;
+        worker = null;
+        if (current != null) current.interrupt();
         super.onDestroy();
     }
 
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    /**
+     * AlertActivity lives in the UI process while the ringtone plays in :monitor, so stopping
+     * playback has to go through the service rather than touching a static field locally.
+     */
+    static void requestStopRinging(android.content.Context context) {
+        try {
+            Intent stop = new Intent(context, AlertService.class).setAction(ACTION_STOP_RING);
+            context.startService(stop);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not send stop-ring request: " + e.getMessage());
+        }
     }
 
     private void createChannels() {
@@ -390,7 +426,11 @@ public class AlertService extends Service {
         statusText = text;
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
-            nm.notify(NOTIF_STATUS, buildStatusNotification(text));
+            try {
+                nm.notify(NOTIF_STATUS, buildStatusNotification(text));
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Status notification update failed: " + e.getMessage());
+            }
         }
     }
 
@@ -434,59 +474,69 @@ public class AlertService extends Service {
         Set<String> triggered = new HashSet<>(prefs.getStringSet(KEY_TRIGGERED, new HashSet<>()));
 
         while (running) {
-            List<Alert> alerts = loadAlerts();
-            String time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
-            long sleepMs;
+            long sleepMs = POLL_IDLE_MS;
+            try {
+                List<Alert> alerts = loadAlerts();
+                String time = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
 
-            if (alerts.isEmpty()) {
-                if (!triggered.isEmpty()) {
-                    triggered.clear();
-                    prefs.edit().remove(KEY_TRIGGERED).apply();
-                }
-                updateStatus("Active · no alerts set · " + time);
-                sleepMs = POLL_IDLE_MS;
-            } else {
-                Map<String, Double> prices = fetchLatest(alerts);
-                if (prices == null) {
-                    updateStatus("Monitoring " + alerts.size() + " alert"
-                            + (alerts.size() == 1 ? "" : "s") + " · offline, retrying · " + time);
-                    sleepMs = POLL_WITH_ALERTS_MS;
+                if (alerts.isEmpty()) {
+                    if (!triggered.isEmpty()) {
+                        triggered.clear();
+                        prefs.edit().remove(KEY_TRIGGERED).apply();
+                    }
+                    updateStatus("Active · no alerts set · " + time);
+                    sleepMs = POLL_IDLE_MS;
                 } else {
-                    Set<String> currentKeys = new HashSet<>();
-                    boolean changed = false;
-                    for (Alert alert : alerts) {
-                        String key = alert.key();
-                        currentKeys.add(key);
-                        Double price = prices.get(alert.symbol);
-                        if (price == null || !Double.isFinite(price)) continue;
-                        boolean hit = "Above".equals(alert.condition)
-                                ? price > alert.price
-                                : price < alert.price;
-                        if (hit) {
-                            if (triggered.add(key)) {
+                    Map<String, Double> prices = fetchLatest(alerts);
+                    if (prices == null) {
+                        updateStatus("Monitoring " + alerts.size() + " alert"
+                                + (alerts.size() == 1 ? "" : "s") + " · offline, retrying · " + time);
+                        sleepMs = POLL_WITH_ALERTS_MS;
+                    } else {
+                        Set<String> currentKeys = new HashSet<>();
+                        boolean changed = false;
+                        for (Alert alert : alerts) {
+                            String key = alert.key();
+                            currentKeys.add(key);
+                            Double price = prices.get(alert.symbol);
+                            if (price == null || !Double.isFinite(price)) continue;
+                            boolean hit = "Above".equals(alert.condition)
+                                    ? price > alert.price
+                                    : price < alert.price;
+                            if (hit) {
+                                if (triggered.add(key)) {
+                                    changed = true;
+                                    try {
+                                        trigger(alert, price);
+                                    } catch (RuntimeException e) {
+                                        Log.e(TAG, "Alert trigger failed: " + e.getMessage(), e);
+                                    }
+                                }
+                            } else if (triggered.remove(key)) {
                                 changed = true;
-                                trigger(alert, price);
                             }
-                        } else if (triggered.remove(key)) {
-                            changed = true;
                         }
-                    }
-                    if (triggered.retainAll(currentKeys)) changed = true;
-                    if (changed) {
-                        prefs.edit().putStringSet(KEY_TRIGGERED, new HashSet<>(triggered)).apply();
-                    }
+                        if (triggered.retainAll(currentKeys)) changed = true;
+                        if (changed) {
+                            prefs.edit().putStringSet(KEY_TRIGGERED, new HashSet<>(triggered)).apply();
+                        }
 
-                    Alert first = alerts.get(0);
-                    Double firstPrice = prices.get(first.symbol);
-                    String quote = "";
-                    if (firstPrice != null && Double.isFinite(firstPrice)) {
-                        quote = " · " + first.symbol + " "
-                                + formatPrice(firstPrice, first.decimals);
+                        Alert first = alerts.get(0);
+                        Double firstPrice = prices.get(first.symbol);
+                        String quote = "";
+                        if (firstPrice != null && Double.isFinite(firstPrice)) {
+                            quote = " · " + first.symbol + " "
+                                    + formatPrice(firstPrice, first.decimals);
+                        }
+                        updateStatus("Monitoring " + alerts.size() + " alert"
+                                + (alerts.size() == 1 ? "" : "s") + quote + " · " + time);
+                        sleepMs = POLL_WITH_ALERTS_MS;
                     }
-                    updateStatus("Monitoring " + alerts.size() + " alert"
-                            + (alerts.size() == 1 ? "" : "s") + quote + " · " + time);
-                    sleepMs = POLL_WITH_ALERTS_MS;
                 }
+            } catch (RuntimeException e) {
+                // Keep the monitor alive across transient parsing, storage or platform errors.
+                Log.e(TAG, "Monitor iteration failed; retrying: " + e.getMessage(), e);
+                sleepMs = POLL_IDLE_MS;
             }
 
             try {

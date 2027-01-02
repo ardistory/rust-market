@@ -18,19 +18,20 @@ Quotes and charts come from the public [biquote.io](https://biquote.io) API — 
 
 Get the latest APK from [**Releases**](https://github.com/ardistory/rust-market/releases/latest):
 
-- `rust-market-0.1.3.apk` — signed release build, version 0.1.3 (versionCode 4)
+- `rust-market-0.1.4.apk` - signed release build, version 0.1.4 (versionCode 5)
 - Includes `arm64-v8a` and `x86_64` native libraries
 - Minimum Android 8.0 (API 26), target Android 16 (API 36), 16 KB page size compatible
 - Package: `dev.rustmarket`
 
-Install it on a device (`adb install rust-market-0.1.3.apk` or copy it to the phone and open it).
+Install it on a device (`adb install rust-market-0.1.4.apk` or copy it to the phone and open it).
 The APK is signed with a self-generated release key, so allow installation from unknown sources if
 Android asks. The repo itself does not contain APKs; binaries are attached to Releases.
 
 ## Google Play
 
-Version 0.1.3 is the Play-target build: target SDK 36, 16 KB native page alignment, predictive back,
-and the store graphics and privacy policy in this repository. See
+Version 0.1.4 is the Play-target build: target SDK 36, 16 KB native page alignment, predictive
+back, background monitor isolated in its own process, and the store graphics and privacy policy
+in this repository. See
 [`store/listing.md`](store/listing.md) for the listing text, declaration answers and Play Console
 checklist. Publishing on Google Play requires the account owner's Play Console account.
 
@@ -61,7 +62,9 @@ checklist. Publishing on Google Play requires the account owner's Play Console a
   - wakes the screen and shows a **full-screen alert** over the lock screen (`OPEN RUST MARKET` /
     `DISMISS`),
   - vibrates and plays the alert ringtone,
-  - is restored after reboot (`BootReceiver`).
+  - keeps running in a dedicated `:monitor` process: swiping the app away from Recents or
+    closing the UI does not stop the foreground monitor or remove its status notification,
+  - is restored after reboot (`BootReceiver`, also in `:monitor`) and restarts with `START_STICKY`.
 - Alert prices are formatted with each symbol's decimals (built-in pairs, catalogue digits, or a
   sensible default for custom symbols).
 
@@ -231,12 +234,14 @@ cargo build --release
 ## Known limitations
 
 - **Activity teardown on Android**: the app is built on CPUI 0.4.3 and winit 0.30.13, whose
-  Android backend never exits the event loop when the native activity is destroyed. Version 0.1.3
+  Android backend never exits the event loop when the native activity is destroyed. Version 0.1.4
   mitigates this: common configuration changes (font scale, locale, layout direction, dark mode,
-  density and screen size) are handled without recreating the activity, and
-  `MainActivity.onDestroy()` ends the process before the native teardown can deadlock; the sticky
-  foreground service then restarts and keeps monitoring alerts. A configuration change not listed
-  in `AndroidManifest.xml` (for example the system's asset-path change right after boot) can still
+  density and screen size) are handled without recreating the activity,
+  `MainActivity.onDestroy()` ends only the UI process before the native teardown can deadlock, and
+  `AlertService` plus `BootReceiver` run in the separate `:monitor` process. The foreground
+  monitor, its polling loop and its notification therefore survive closing the UI, swiping the
+  task from Recents, and sticky service restarts. A configuration change not listed in
+  `AndroidManifest.xml` (for example the system's asset-path change right after boot) can still
   recreate the activity, so launching the app once the system has settled avoids it. A complete
   fix requires patching the upstream crates.
 - **Full-screen alerts on Android 14+**: Android only grants full-screen notification permission

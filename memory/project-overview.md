@@ -15,26 +15,26 @@ Telegram integration is **not** implemented (only listed as an old "next step").
 
 ## Current Version & Deliverables
 
-- Version 0.1.3 (versionCode 4) = Play-target build: targetSdk 36, compileSdk 36, minSdk 26,
-  16 KB page-size aligned. Local outputs: `dist\rust-market-0.1.3.apk` (12,429,215 bytes) and
-  signed `dist\rust-market-0.1.3.aab` (5,537,878 bytes), both arm64-v8a + x86_64. AAB validated
-  with bundletool 1.18.3 (`PAGE_ALIGNMENT_16K`, ELF LOAD align 0x4000). Earlier APKs: 0.1.0,
-  0.1.1, 0.1.2.
+- Version 0.1.4 (versionCode 5) = Play-target build with background monitor isolated in `:monitor`:
+  targetSdk 36, compileSdk 36, minSdk 26, 16 KB page-size aligned. Local outputs:
+  `dist\rust-market-0.1.4.apk` (12,429,287 bytes) and signed `dist\rust-market-0.1.4.aab`
+  (5,538,443 bytes), both arm64-v8a + x86_64. AAB validated with bundletool 1.18.3. Earlier builds:
+  0.1.0, 0.1.1, 0.1.2, 0.1.3 (versionCode 4, Play-target baseline).
 - GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`), releases
-  `v0.1.2` and `v0.1.3` (asset `rust-market-0.1.3.apk`). APKs/AABs are gitignored and published
-  only as Release assets. Auth for pushes/API: token from `~/.config/opencode/opencode.jsonc`
-  (`mcp.github.headers`), passed ephemerally via `GIT_CONFIG_*` env vars (never stored in
-  remote/config).
+  `v0.1.2`, `v0.1.3` and `v0.1.4` (asset `rust-market-0.1.4.apk`). APKs/AABs are gitignored and
+  published only as Release assets. Auth for pushes/API: token from
+  `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed ephemerally via
+  `GIT_CONFIG_*` env vars (never stored in remote/config).
 - Play Store preparation: listing text + Console checklist in `store/listing.md`; icon
   `store/icon-512.png` (512x512 ARGB), feature graphic `store/feature-graphic.png` (1024x500
   RGB); `docs/index.html` and `docs/privacy.html` served via GitHub Pages (branch `main`, `/docs`):
   <https://ardistory.github.io/rust-market/> and
   <https://ardistory.github.io/rust-market/privacy.html>. **Not yet published on Play**; user must
   own/verify Play Console account, supply public contact email, record FGS declaration video,
-  upload `rust-market-0.1.3.aab`.
+  upload `rust-market-0.1.4.aab`.
 - Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
   (signs with `android/keystore.properties` if present). `cpui.abis` in `android/gradle.properties`
-  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.1.3.{apk,aab}`.
+  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.1.4.{apk,aab}`.
 - Desktop build: `cargo build --release` (builds, but desktop runtime has not been UI-tested on this machine).
 
 ## Features Implemented in 0.1.2
@@ -92,11 +92,11 @@ rust-market/
 │   ├── config.rs           # Config, ChartStyle, RingtoneSettings, RingtoneMeta, normalize_symbol, import_ringtone
 │   └── android.rs          # JNI calls to dev.rustmarket.RingtoneBridge (Android only)
 ├── android/app/src/main/
-│   ├── AndroidManifest.xml # MainActivity (NativeActivity subclass, configChanges list), AlertActivity, AlertService, BootReceiver
+│   ├── AndroidManifest.xml # MainActivity (NativeActivity subclass, configChanges list), AlertActivity (UI process), AlertService + BootReceiver (:monitor process, stopWithTask=false)
 │   └── java/dev/rustmarket/
-│       ├── MainActivity.java     # onActivityResult → RingtoneBridge
+│       ├── MainActivity.java     # onActivityResult → RingtoneBridge; UI-process-only onDestroy exit
 │       ├── RingtoneBridge.java   # pickAudio/import + preview/stop static JNI targets
-│       └── AlertService.java     # foreground service, alert/preview ringtone, timeout, alert decimals
+│       └── AlertService.java     # foreground service in :monitor, alert/preview ringtone, timeout, alert decimals, cross-process stop intent
 ├── memory/                 # this file + build-toolchain-fixes.md
 ├── dist/                   # release APKs
 └── scripts/                # helper probes (node WS etc.)
@@ -137,13 +137,19 @@ rust-market/
   Cold boot ~90 s; wait ≥20 s more after `sys.boot_completed=1`. Launch:
   ```powershell
   $env:ANDROID_AVD_HOME='D:\Aplikasi\AndroidSDK\avd'
-  Start-Process 'D:\Aplikasi\AndroidSDK\emulator\emulator.exe' -ArgumentList '-avd','rustmarket36','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect' -WindowStyle Hidden -RedirectStandardOutput 'S:\Downloads\cache\opencode\emu36_out.log' -RedirectStandardError 'S:\Downloads\cache\opencode\emu36_err.log'
+  Start-Process 'D:\Aplikasi\AndroidSDK\emulator\emulator.exe' -ArgumentList '-avd','rustmarket36','-no-window','-no-snapshot','-no-boot-anim','-gpu','swiftshader_indirect','-dns-server','8.8.8.8','-no-audio' -WindowStyle Hidden -RedirectStandardOutput 'S:\Downloads\cache\opencode\emu36_out.log' -RedirectStandardError 'S:\Downloads\cache\opencode\emu36_err.log'
   ```
+  Add `-dns-server 8.8.8.8` (or another public resolver): on the default boot the emulator
+  sometimes failed DNS with `No address associated with hostname` / hanging `ping biquote.io`,
+  while pinging 8.8.8.8 worked. On this host TEMP/TMP default to a read-only cache directory, so
+  adb/emulator temp logs need a writable TEMP override (e.g. `%LOCALAPPDATA%\Temp\opencode-adb`).
   Google Play image is non-rootable; first run asks POST_NOTIFICATIONS ("Allow"), battery
   optimization ("Allow"), and full-screen intent if `NotificationManager.canUseFullScreenIntent()`
-  is false. `dumpsys package` shows targetSdk=36, versionCode=4, versionName=0.1.3.
+  is false. For tests grant `pm grant dev.rustmarket android.permission.POST_NOTIFICATIONS`,
+  `appops set dev.rustmarket USE_FULL_SCREEN_INTENT allow`, `cmd deviceidle whitelist +dev.rustmarket`.
+  `dumpsys package` for 0.1.4 shows targetSdk=36, versionCode=5, versionName=0.1.4.
   The emulator still vanishes after ~8 min uptime (no crash log); data persists, just restart.
-  AAB test: `java -jar S:\Downloads\cache\opencode\bundletool.jar build-apks --bundle=dist\rust-market-0.1.3.aab --output=S:\Downloads\cache\opencode\rm013.apks --connected-device --overwrite`
+  AAB test: `java -jar %LOCALAPPDATA%\Temp\opencode-adb\bundletool-all-1.18.3.jar build-apks --bundle=dist\rust-market-0.1.4.aab --output=...\rm014.apks --connected-device --overwrite`
   then `install-apks --apks=...`; generated APKs are debug-signed, so uninstall the release-signed
   app first (otherwise `INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
 - **Wait ≥ 20 s after `sys.boot_completed=1` before launching the app** (see ANR note below).
@@ -164,12 +170,12 @@ rust-market/
   `adb shell dumpsys audio | Select-String 'state:started'`.
 - Test audio file: `S:\Downloads\cache\opencode\test_ringtone.wav` (75 s, 8 kHz tones), also on emulator
   `/sdcard/Download/test_ringtone.wav` (picked via DocumentsUI → `custom_ringtone.wav`, durationMs 75000).
-- Current emulator persisted state (2027-01-01 after tests): watchlist 8 items
-  [XAUUSD, USTEC, USOIL, EURUSD, GBPUSD, ETH, ETHUSD, BTCUSD] (BTC removed then re-added, BTCTHB test
-  removed), chart_style Area, ringtone `{use_custom:true, start_sec:60, duration_sec:15}` with
-  `custom_ringtone.wav`, alerts: 1 (ETHUSD Below 100000, triggered; the Above 1000 alert was deleted).
-  Triggered-alert state lives in Java SharedPreferences `KEY_TRIGGERED` (`SYMBOL|Above|price`) so a
-  triggered alert does not retrigger until price crosses back; use new values to test.
+- Current emulator persisted state (2027-01-02 after 0.1.4 tests, fresh data): default 6-pair
+  watchlist, chart_style Area, default ringtone settings, alerts: BTCUSD Above 1.00 and BTCUSD
+  Below 47173.33 (both triggered). Installed package is the release-signed 0.1.4 APK.
+  Triggered-alert state lives in Java SharedPreferences `KEY_TRIGGERED` (`SYMBOL|Above|price`) in
+  the `:monitor` process so a triggered alert does not retrigger until price crosses back; use new
+  values to test.
 
 ### Verified on Emulator (0.1.2)
 
@@ -212,6 +218,31 @@ rust-market/
 - No `FATAL EXCEPTION` / `Fatal signal` / `ANR in` / native linker errors in logcat.
 - Screenshots: `S:\Downloads\cache\opencode\p36_*.png`.
 
+### Verified on Emulator API 36 / 16 KB pages (0.1.4 — swipe/background fix)
+
+- Install: uninstalled AAB-generated 0.1.3 build, installed `dist\rust-market-0.1.4.apk` (release
+  signed, versionCode 5, versionName 0.1.4); `ps -A` shows two processes: `dev.rustmarket` (UI) and
+  `dev.rustmarket:monitor` (service). Foreground `AlertService` in `:monitor`, notification id 1001,
+  types=0x40000000.
+- Swipe away from Recents: opened app -> Recents (KEYCODE_APP_SWITCH 187) -> swiped card up.
+  `Task removed; monitor stays in foreground` logged from `:monitor`; UI process died
+  (`Process dev.rustmarket (pid ...) has died`), `:monitor` pid unchanged, foreground notification
+  1001 stayed listed. This is the reported 0.1.3 regression fixed.
+- Background alert after swipe: created BTCUSD Below 47173.33 via UI (price then ~47145), swiped
+  task away immediately; 10 s later `:monitor` logged `Alert triggered: BTCUSD is below 47173.33
+  (now 47145.36)` and `Ringtone: default`, posted notification id 2002 (`rm_alert`, HIGH_PRIORITY,
+  category=alarm, Stop sound action) with UI process absent. Notification shade showed both
+  `BTCUSD price alert` and `Rust Market is running` ("Monitoring 2 alerts · BTCUSD 47145.36").
+  Tapping `Stop sound` did not kill `:monitor`, service stayed foreground, notifications remained.
+- BootReceiver in `:monitor`: after emulator reboot with network available, only
+  `dev.rustmarket:monitor` started (no UI process), foreground service/notification 1001 posted,
+  and pending alert fired automatically (`Alert triggered: BTCUSD is above 1.00 (now 47188.75)`).
+- Back-to-exit preserved: launch app -> back on main -> UI process dies, `:monitor` pid unchanged,
+  foreground and alert notifications remain, no ANR/crash log.
+- `bundletool validate` passes on `dist\rust-market-0.1.4.aab`; AAB contains
+  `lib/arm64-v8a/librust_market.so` and `lib/x86_64/librust_market.so`.
+- No `FATAL EXCEPTION` / `Fatal signal` / `ANR in` / native linker errors during the run.
+
 ### Known Issue: ANR on Activity recreation / Destroy (pre-existing CPUI 0.4.3 + winit 0.30.13 limitation)
 
 - Symptom: "RustMarket isn't responding" (ANR, main thread blocked in
@@ -231,10 +262,18 @@ rust-market/
   - `android:configChanges` extended with `locale|layoutDirection|fontScale|fontWeightAdjustment`
     (font scale 1.15 and dark mode changes verified: same ActivityRecord/pid, no ANR).
   - `MainActivity.onDestroy()` calls `android.os.Process.killProcess(android.os.Process.myPid())`
-    before `super.onDestroy()`, so the native teardown deadlock cannot block the main thread. The
-    process dies silently; Android restarts the sticky `AlertService` (logs it as "crashed service"
-    restart, no crash dialog), which independently polls biquote and triggers alerts. Verified with
-    back-to-exit on API 36 (new service pid within ~1.3 s, no ANR).
+    before `super.onDestroy()`, so the native teardown deadlock cannot block the main thread.
+    In 0.1.3 this killed the shared process including `AlertService` (the swipe-away regression:
+    notification disappeared). In 0.1.4 `AlertService` and `BootReceiver` are declared in the
+    separate `dev.rustmarket:monitor` process (`android:process=":monitor"`,
+    `android:stopWithTask="false"`), so `onDestroy` kills only the UI process; the monitor, its
+    polling thread and its notification keep running without a restart.
+  - `AlertActivity` lives in the UI process while the ringtone plays in `:monitor`;
+    `AlertService.requestStopRinging(context)` now sends the `ACTION_STOP_RING` intent through
+    `startService` instead of touching the local static `MediaPlayer`, so Dismiss/Open stop sound
+    cross-process correctly. `onStartCommand` guards FGS startup with a `RuntimeException` catch
+    and returns `START_NOT_STICKY` if an orphan stop-ring arrives when not running; `runLoop`
+    catches transient `RuntimeException`s and continues; `updateStatus` guards `nm.notify`.
   - Predictive back left enabled (default for targetSdk 36). Back closes CPUI drawers via
     `OnBackInvokedCallback`; on main screen system finishes the activity. Earlier idea of setting
     `enableOnBackInvokedCallback="false"` was wrong: back events were swallowed (neither callback
@@ -253,7 +292,7 @@ rust-market/
 - Publish on Google Play: requires user Play Console account ($25 + identity verification), public
   contact email, FGS declaration video link (short screen recording: create alert → background →
   alert fires), and for new personal accounts 12 testers opted in for 14 days before production.
-  After production access, upload `dist\rust-market-0.1.3.aab`.
+  After production access, upload `dist\rust-market-0.1.4.aab`.
 - Patch/fork winit Android event loop + CPUI `APP` handling so activity recreation/finish is safe.
 - Desktop runtime UI verification (file dialog import + log output; preview is Android-only).
 - Optional: expand ringtone start options (currently 00:00–15:55), larger catalogue windows.

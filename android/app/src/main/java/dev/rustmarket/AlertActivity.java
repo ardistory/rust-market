@@ -99,7 +99,7 @@ public class AlertActivity extends Activity {
         openBg.setCornerRadius(14 * density);
         open.setBackground(openBg);
         open.setOnClickListener(v -> {
-            AlertService.stopRinging();
+            AlertService.requestStopRinging(this);
             Intent launch = new Intent(this, MainActivity.class);
             launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                     | Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -119,7 +119,7 @@ public class AlertActivity extends Activity {
         dismissBg.setCornerRadius(14 * density);
         dismiss.setBackground(dismissBg);
         dismiss.setOnClickListener(v -> {
-            AlertService.stopRinging();
+            AlertService.requestStopRinging(this);
             finish();
         });
         LinearLayout.LayoutParams dismissParams = new LinearLayout.LayoutParams(
@@ -132,7 +132,7 @@ public class AlertActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (isFinishing()) AlertService.stopRinging();
+        if (isFinishing()) AlertService.requestStopRinging(this);
         super.onDestroy();
     }
 }

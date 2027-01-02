@@ -37,9 +37,13 @@
             android:turnScreenOn="true"
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
+        <!-- Runs in its own process so MainActivity's native-teardown process exit and
+             Recents swipe-away cannot take the foreground monitor down with the UI. -->
         <service
             android:name="dev.rustmarket.AlertService"
             android:exported="false"
+            android:process=":monitor"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -48,7 +52,8 @@
 
         <receiver
             android:name="dev.rustmarket.BootReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:process=":monitor">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />

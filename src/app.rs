@@ -17,6 +17,7 @@ use crate::config::{
     self, Alert as ConfigAlert, ChartStyle, Condition as ConfigCondition, Config, RingtoneMeta,
     MAX_WATCHLIST,
 };
+use crate::waveform::{self, TrimPart};
 
 const QUOTE_REFRESH: Duration = Duration::from_secs(15);
 const HISTORY_REFRESH: Duration = Duration::from_secs(300);
@@ -53,11 +54,6 @@ const DURATION_OPTIONS: [(u32, &str); 11] = [
     (180, "3 minutes"),
     (300, "5 minutes"),
 ];
-
-/// Highest whole minute selectable as the ringtone start offset.
-const START_MINUTES: u32 = 15;
-/// Step between selectable second values.
-const START_SECONDS_STEP: u32 = 5;
 
 #[derive(Clone, Copy)]
 struct BuiltinSymbol {
@@ -132,9 +128,13 @@ fn ellipsize(text: &str, max_chars: usize) -> String {
     format!("{start}…{end}")
 }
 
-fn format_track_length(duration_ms: u64) -> String {
-    let total = duration_ms / 1000;
+fn format_ms(ms: u64) -> String {
+    let total = ms / 1000;
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+fn format_track_length(duration_ms: u64) -> String {
+    format_ms(duration_ms)
 }
 
 /// Light theme: slate grays with an indigo accent.
@@ -244,6 +244,12 @@ pub struct AppState {
     started: bool,
     ringtone_meta: Option<RingtoneMeta>,
     ringtone_checked: Option<Instant>,
+    /// `(file, attached_at)` of the attachment currently reflected in `config.ringtone`.
+    ringtone_key: Option<(String, u64)>,
+    /// Attachment for which a waveform decode was already requested from Java.
+    waveform_requested: Option<(String, u64)>,
+    trim_drag: Option<TrimPart>,
+    trim_grab_offset_ms: i64,
     #[cfg(not(target_os = "android"))]
     desktop_pick_pending: bool,
 }
@@ -292,6 +298,10 @@ impl Default for AppState {
             started: false,
             ringtone_meta: None,
             ringtone_checked: None,
+            ringtone_key: None,
+            waveform_requested: None,
+            trim_drag: None,
+            trim_grab_offset_ms: 0,
             #[cfg(not(target_os = "android"))]
             desktop_pick_pending: false,
         }
@@ -312,7 +322,30 @@ impl App for AppState {
     }
 }
 
+fn ringtone_key_of(meta: &Option<RingtoneMeta>) -> Option<(String, u64)> {
+    meta.as_ref().map(|m| (m.file.clone(), m.attached_at))
+}
+
 impl AppState {
+    /// Asks the Android bridge to decode waveform peaks when an attached track has none yet.
+    fn request_waveform_if_needed(&mut self) {
+        let Some(meta) = &self.ringtone_meta else {
+            return;
+        };
+        if meta.duration_ms == 0 || !meta.waveform.is_empty() {
+            return;
+        }
+        let key = (meta.file.clone(), meta.attached_at);
+        if self.waveform_requested.as_ref() == Some(&key) {
+            return;
+        }
+        self.waveform_requested = Some(key);
+        #[cfg(target_os = "android")]
+        {
+            crate::android::ensure_waveform();
+        }
+    }
+
     fn ui_pass(&mut self, ui: &mut Ui<'_>) {
         let waker = ui.waker();
 
@@ -327,7 +360,9 @@ impl AppState {
                 s.catalogue_stale = stale;
             }
             self.ringtone_meta = config::load_ringtone_meta();
+            self.ringtone_key = ringtone_key_of(&self.ringtone_meta);
             self.ringtone_checked = Some(Instant::now());
+            self.request_waveform_if_needed();
             self.spawn_catalogue_refresh(waker.clone(), false);
             self.spawn_fetch(waker.clone(), true);
         }
@@ -337,7 +372,22 @@ impl AppState {
 
         if self.ringtone_checked.map_or(true, |t| t.elapsed() >= RINGTONE_POLL) {
             self.ringtone_checked = Some(Instant::now());
-            self.ringtone_meta = config::load_ringtone_meta();
+            let meta = config::load_ringtone_meta();
+            let key = ringtone_key_of(&meta);
+            if let Some(key) = key {
+                if self.ringtone_key.as_ref() != Some(&key) {
+                    // A new audio file was attached: start with the whole track selected.
+                    self.ringtone_key = Some(key);
+                    let ring = &mut self.config.ringtone;
+                    ring.trim_start_ms = 0;
+                    ring.trim_end_ms = 0;
+                    ring.start_sec = 0;
+                    self.trim_drag = None;
+                    self.config.save();
+                }
+            }
+            self.ringtone_meta = meta;
+            self.request_waveform_if_needed();
         }
 
         #[cfg(not(target_os = "android"))]
@@ -1267,24 +1317,19 @@ impl AppState {
         let meta = self.ringtone_meta.clone();
         let original_style = self.config.chart_style;
         let original_custom = self.config.ringtone.use_custom;
-        let original_start = self.config.ringtone.start_sec;
         let original_duration = self.config.ringtone.duration_sec;
+        let original_trim_start = self.config.ringtone.trim_start_ms;
+        let original_trim_end = self.config.ringtone.trim_end_ms;
 
         let mut chart_style = original_style;
         let mut use_custom = original_custom;
-        let mut minute = (original_start / 60).min(START_MINUTES) as usize;
-        let mut second = (((original_start % 60) / START_SECONDS_STEP) * START_SECONDS_STEP).min(55) as usize;
         let mut duration = original_duration;
+        let mut trim_start = original_trim_start;
+        let mut trim_end = original_trim_end;
+        let mut trim_drag = self.trim_drag;
+        let mut trim_grab_offset = self.trim_grab_offset_ms;
+        let mut trim_commit = false;
 
-        let minute_options: Vec<(usize, String)> = (0..=START_MINUTES as usize)
-            .map(|m| (m, format!("{m:02} min")))
-            .collect();
-        let second_options: Vec<(usize, String)> = (0..=(60 / START_SECONDS_STEP - 1) as usize)
-            .map(|s| {
-                let value = s * START_SECONDS_STEP as usize;
-                (value, format!("{value:02} sec"))
-            })
-            .collect();
         let mut duration_options: Vec<(u32, String)> = DURATION_OPTIONS
             .iter()
             .map(|(sec, label)| (*sec, (*label).to_string()))
@@ -1294,6 +1339,11 @@ impl AppState {
             duration_options.sort_by_key(|(sec, _)| *sec);
         }
 
+        let track_ms = meta.as_ref().map(|m| m.duration_ms).unwrap_or(0);
+        let peaks: Vec<u8> = meta
+            .as_ref()
+            .map(|m| m.waveform.clone())
+            .unwrap_or_default();
         ui.drawer("settings")
             .title("Settings")
             .description("Chart display and alert ringtone.")
@@ -1363,28 +1413,112 @@ impl AppState {
                                 pick_requested = true;
                             }
                         });
+
+                    if track_ms > 0 {
+                        ui.text("Trim clip").text_sm().muted();
+                        let peaks_for_draw = peaks.clone();
+                        let resp = ui
+                            .canvas(Sizing::FILL, 104)
+                            .track_pointer()
+                            .aria_label("Ringtone trim waveform. Drag the start and end handles or slide the highlighted clip.")
+                            .paint(|p| {
+                                let (s, e) = waveform::effective_range(track_ms, trim_start, trim_end);
+                                waveform::draw(p, track_ms, &peaks_for_draw, s, e, trim_drag);
+                            });
+                        ui.grab(&resp);
+                        let rect = resp.rect();
+                        if resp.pressed() {
+                            if let Some((px, _)) = ui.pointer() {
+                                let lx = px - rect.x;
+                                let pointer_ms =
+                                    waveform::x_to_ms(rect.w, track_ms, lx.clamp(0.0, rect.w));
+                                let (eff_start, eff_end) =
+                                    waveform::effective_range(track_ms, trim_start, trim_end);
+                                let (part, offset) = if let Some(part) = trim_drag {
+                                    (part, trim_grab_offset)
+                                } else {
+                                    let (part, direct) =
+                                        waveform::grab_at(rect.w, track_ms, eff_start, eff_end, lx);
+                                    let anchor = match part {
+                                        TrimPart::Start => eff_start,
+                                        TrimPart::End => eff_end,
+                                        TrimPart::Window => pointer_ms,
+                                    };
+                                    let offset = if direct {
+                                        0
+                                    } else {
+                                        pointer_ms as i64 - anchor as i64
+                                    };
+                                    (part, offset)
+                                };
+                                trim_drag = Some(part);
+                                trim_grab_offset = offset;
+                                let (ns, ne) = waveform::drag_range(
+                                    track_ms,
+                                    trim_start,
+                                    trim_end,
+                                    part,
+                                    pointer_ms,
+                                    offset,
+                                );
+                                if ns != eff_start || ne != eff_end {
+                                    trim_start = ns;
+                                    trim_end = ne;
+                                    ui.request_repaint();
+                                }
+                            }
+                        } else if trim_drag.is_some() {
+                            trim_drag = None;
+                            trim_commit = true;
+                            ui.request_repaint();
+                        }
+
+                        let (eff_start, eff_end) =
+                            waveform::effective_range(track_ms, trim_start, trim_end);
+                        ui.row().w_fill().items_center().gap(8).children(|ui| {
+                            ui.column().gap(1).children(|ui| {
+                                ui.text("Start").text_size(10).muted();
+                                ui.text(format_ms(eff_start))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .tabular_nums(true)
+                                    .mono();
+                            });
+                            ui.column().gap(1).children(|ui| {
+                                ui.text("Clip").text_size(10).muted();
+                                ui.text(format_ms(eff_end.saturating_sub(eff_start)))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .tabular_nums(true)
+                                    .mono()
+                                    .text_color(t.accent);
+                            });
+                            ui.spacer();
+                            ui.column().gap(1).children(|ui| {
+                                ui.text("End").text_size(10).muted();
+                                ui.text(format_ms(eff_end))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .tabular_nums(true)
+                                    .mono();
+                            });
+                        });
+                        ui.text("Drag the handles to trim the clip, or slide the highlighted window. The clip loops while an alert rings.")
+                            .text_size(10)
+                            .muted();
+                    } else {
+                        ui.text("Attach an audio file to trim its waveform.")
+                            .text_size(10)
+                            .muted();
+                    }
                 }
 
                 ui.text("Ring duration").text_sm().muted();
                 ui.select(&mut duration, &duration_options).w_fill();
-
                 if use_custom {
-                    ui.text("Start at").text_sm().muted();
-                    ui.row().w_fill().gap(8).children(|ui| {
-                        ui.select(&mut minute, &minute_options).w_fill();
-                        ui.select(&mut second, &second_options).w_fill();
-                    });
-                    ui.text("Playback starts at this point in the track and loops back to it.")
+                    ui.text("How long the alert rings before stopping. The trimmed clip loops for this duration.")
                         .text_size(10)
                         .muted();
-                    let start_ms = (minute as u64 * 60 + second as u64) * 1000;
-                    if let Some(m) = &meta {
-                        if m.duration_ms > 0 && start_ms >= m.duration_ms {
-                            ui.text("Start is past the end of this track. Playback will start from the beginning.")
-                                .text_size(10)
-                                .text_color(t.danger);
-                        }
-                    }
                 } else {
                     ui.text("Alerts ring with the device's default ringtone.")
                         .text_size(10)
@@ -1429,12 +1563,27 @@ impl AppState {
             self.config.ringtone.duration_sec = duration;
             changed = true;
         }
-        let new_start = minute as u32 * 60 + second as u32;
-        if use_custom && new_start != original_start {
-            self.config.ringtone.start_sec = new_start;
-            changed = true;
+        let (final_start, final_end) = if track_ms > 0 {
+            waveform::effective_range(track_ms, trim_start, trim_end)
+        } else {
+            (trim_start, trim_end)
+        };
+        if use_custom {
+            let stored_end = if track_ms > 0 && final_end >= track_ms {
+                0
+            } else {
+                final_end
+            };
+            if final_start != original_trim_start || stored_end != original_trim_end {
+                self.config.ringtone.trim_start_ms = final_start;
+                self.config.ringtone.trim_end_ms = stored_end;
+                self.config.ringtone.start_sec = (final_start / 1000).min(3600) as u32;
+                changed = true;
+            }
         }
-        if changed {
+        self.trim_drag = trim_drag;
+        self.trim_grab_offset_ms = trim_grab_offset;
+        if (changed && trim_drag.is_none()) || trim_commit {
             self.config.save();
         }
 

@@ -18,8 +18,8 @@ Quotes and charts come from the public [biquote.io](https://biquote.io) API — 
 
 Get the latest APK from [**Releases**](https://github.com/ardistory/rust-market/releases/latest):
 
-- `rust-market-0.2.1.apk` - signed release build, version 0.2.1 (versionCode 7)
-- `rust-market-0.2.1-windows-x64.exe` - desktop release build for Windows (x64)
+- `rust-market-0.3.0.apk` - signed release build, version 0.3.0 (versionCode 8)
+- `rust-market-0.3.0-windows-x64.exe` - desktop release build for Windows (x64)
 - Android APK includes `arm64-v8a` and `x86_64` native libraries
 - Minimum Android 8.0 (API 26), target Android 16 (API 36), 16 KB page size compatible
 - Package: `dev.rustmarket`
@@ -31,10 +31,11 @@ The repo itself does not contain binaries; they are attached to Releases.
 
 ## Google Play
 
-Version 0.2.1 is the current Play-target build: target SDK 36, 16 KB native page alignment,
+Version 0.3.0 is the current Play-target build: target SDK 36, 16 KB native page alignment,
 predictive back, background monitor isolated in its own process, hardened against crashes and
-corrupt state, and alert audio routed to the Android alarm stream so alerts stay audible in
-Do Not Disturb when alarms are allowed. The store graphics and privacy policy live in this
+corrupt state, alert audio routed to the Android alarm stream so alerts stay audible in
+Do Not Disturb when alarms are allowed, and an Instagram-style waveform trimmer for the custom
+alert ringtone. The store graphics and privacy policy live in this
 repository. See
 [`store/listing.md`](store/listing.md) for the listing text, declaration answers and Play Console
 checklist. Publishing on Google Play requires the account owner's Play Console account.
@@ -84,13 +85,18 @@ Open **Settings** (sliders icon in the header) to configure:
 - **Audio file**: pick any audio file with the system file picker. On Android the file is copied
   into app storage, so the alert keeps working if the original file is moved or the temporary picker
   permission expires. The track name and length are shown (e.g. `test_ringtone.wav · Length 01:15`).
-- **Ring duration**: 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, or 300 seconds.
-- **Start at**: minute `00`–`15` and second `00`–`55` (5-second steps). Playback starts at this
-  offset in the track and loops back to it when the track ends.
-- **Preview** and **Stop** buttons (Android) to audition the ringtone with the current settings
-  without waiting for an alert.
-- If the selected start offset is past the end of the track, a warning is shown and playback starts
-  from `00:00` instead.
+- **Waveform trim**: after attaching a track, a waveform of the audio is drawn with two draggable
+  handles. Drag the start handle, drag the end handle, or slide the highlighted window to choose
+  the exact clip; tap outside the handles to jump the nearest handle to that position. The minimum
+  clip length is 1 second. Start, Clip and End times are shown below the waveform in `mm:ss`.
+- **Ring duration**: 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, or 300 seconds. The selected trim
+  clip loops until this duration elapses, then the alert sound stops.
+- **Preview** and **Stop** buttons (Android) to audition the trimmed ringtone looping with the
+  current settings without waiting for an alert.
+- The trim is saved when the handle is released. Attaching a new audio file resets the trim to the
+  whole track. Configs from 0.2.1 with `start_sec` migrate to a trim starting at that second and
+  running to the end of the track. Tracks without decodable audio (e.g. MIDI) still play with the
+  full-track clip shown as a flat baseline.
 - If no file is attached, custom sound is disabled, or playback fails, the app falls back to the
   system default ringtone.
 
@@ -153,7 +159,7 @@ Everything is stored in the app's private data directory under `rust-market/`:
 | --- | --- |
 | `config.json` | Watchlist, alerts, chart style, ringtone settings |
 | `symbols.json` | Cached symbol catalogue (24-hour TTL) |
-| `ringtone.json` | Metadata of the attached custom ringtone: `{"file","name","durationMs"}` |
+| `ringtone.json` | Metadata of the attached custom ringtone: `{"file","name","durationMs","waveform","attachedAt"}` |
 | `custom_ringtone.<ext>` | Copy of the attached audio file |
 
 Example `config.json`:
@@ -177,7 +183,9 @@ Example `config.json`:
   "ringtone": {
     "use_custom": true,
     "start_sec": 60,
-    "duration_sec": 15
+    "duration_sec": 15,
+    "trim_start_ms": 60000,
+    "trim_end_ms": 75000
   }
 }
 ```
@@ -242,7 +250,7 @@ cargo build --release
 ./target/release/rust-market        # rust-market.exe on Windows
 ```
 
-The 0.2.1 desktop build is published as `rust-market-0.2.1-windows-x64.exe` on the Releases page.
+The 0.3.0 desktop build is published as `rust-market-0.3.0-windows-x64.exe` on the Releases page.
 It uses `%APPDATA%\rust-market\` for config, symbol cache and ringtone files; no installer is
 required.
 
@@ -254,6 +262,7 @@ required.
 │   ├── alert.rs        # Alert condition helpers
 │   ├── biquote.rs      # biquote REST client and symbol cache
 │   ├── chart.rs        # Area/candlestick chart drawing and hit testing
+│   ├── waveform.rs     # Ringtone waveform trim math and canvas drawing
 │   ├── config.rs       # config.json / ringtone files
 │   ├── android.rs      # JNI bridge to RingtoneBridge (Android only)
 │   ├── lib.rs          # Module wiring and android_main
@@ -292,8 +301,9 @@ required.
   only appear if biquote accepts and returns data for that code.
 - **Catalogue coverage**: the Add pair catalogue lists instruments quoted within the last 7 days;
   other instruments have to be added by code.
-- **Limits**: up to 20 watchlist pairs, ringtone start offset up to 15:55, ring duration up to
-  300 seconds.
+- **Limits**: up to 20 watchlist pairs, minimum trim clip 1 second, ring duration up to
+  300 seconds. Waveform decoding covers the first 20 minutes of a track and is unavailable for
+  formats without a decodable audio track (e.g. MIDI).
 - **Desktop**: the desktop target compiles and shares the same UI, but Android is the tested
   target; custom ringtone playback/preview is Android-only.
 - biquote.io is a third-party data source; quotes may be delayed, stale, or unavailable, and

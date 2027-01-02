@@ -62,6 +62,16 @@ fn call_bridge(name: &str) -> bool {
             Ok(())
         })
         .is_some(),
+        "ensureWaveform" => with_activity(|env, activity| {
+            env.call_static_method(
+                jni_str!("dev/rustmarket/RingtoneBridge"),
+                jni_str!("ensureWaveform"),
+                jni_sig!("(Landroid/app/Activity;)V"),
+                &[JValue::Object(activity)],
+            )?;
+            Ok(())
+        })
+        .is_some(),
         _ => false,
     }
 }
@@ -79,4 +89,9 @@ pub fn preview_ringtone() -> bool {
 /// Stops any ringtone or preview currently playing.
 pub fn stop_ringtone() -> bool {
     call_bridge("stop")
+}
+
+/// Asks Java to decode waveform peaks for an already-attached track missing them.
+pub fn ensure_waveform() -> bool {
+    call_bridge("ensureWaveform")
 }

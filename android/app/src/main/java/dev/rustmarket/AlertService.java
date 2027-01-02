@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
@@ -57,11 +58,14 @@ public class AlertService extends Service {
     static final String ACTION_STOP_RING = "dev.rustmarket.STOP_RING";
     static final String ACTION_PREVIEW = "dev.rustmarket.PREVIEW_RING";
     private static final long DEFAULT_DURATION_MS = 45_000L;
+    private static final long MAX_TRIM_MS = 6L * 60L * 60L * 1000L;
     static final int NOTIF_STATUS = 1001;
     private static final Object RING_LOCK = new Object();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Runnable STOP_RING = AlertService::stopRinging;
     private static volatile MediaPlayer ringtone;
+    /** Uptime of the last clip restart, used to keep timer and completion from double-looping. */
+    private static volatile long lastLoopAt;
     private static final String PREFS = "rm_service";
     private static final String KEY_TRIGGERED = "triggered";
     private static final long POLL_WITH_ALERTS_MS = 15_000L;
@@ -106,6 +110,8 @@ public class AlertService extends Service {
         boolean useCustom;
         File customFile;
         long startMs;
+        /** Trim clip end in ms; 0 means until the end of the track. */
+        long endMs;
         long durationMs = DEFAULT_DURATION_MS;
     }
 
@@ -268,7 +274,17 @@ public class AlertService extends Service {
                     if (startSec > 3600) startSec = 3600;
                     if (durationSec < 1) durationSec = 1;
                     if (durationSec > 3600) durationSec = 3600;
-                    cfg.startMs = startSec * 1000L;
+                    // 0.3.0+ writes the millisecond trim window; older configs only have
+                    // start_sec, which meant "start there and loop the rest of the track".
+                    long trimStartMs = ring.optLong("trim_start_ms", -1L);
+                    long trimEndMs = ring.optLong("trim_end_ms", 0L);
+                    if (trimStartMs < 0) trimStartMs = startSec * 1000L;
+                    if (trimStartMs < 0) trimStartMs = 0;
+                    if (trimStartMs > MAX_TRIM_MS) trimStartMs = MAX_TRIM_MS;
+                    if (trimEndMs < 0) trimEndMs = 0;
+                    if (trimEndMs > MAX_TRIM_MS) trimEndMs = MAX_TRIM_MS;
+                    cfg.startMs = trimStartMs;
+                    cfg.endMs = trimEndMs;
                     cfg.durationMs = durationSec * 1000L;
                 }
             }
@@ -323,25 +339,55 @@ public class AlertService extends Service {
                 .build();
     }
 
-    /** Builds a non-looping player over a custom track that restarts from the start offset. */
-    private MediaPlayer createCustomPlayer(File file, long startMs) throws Exception {
+    /**
+     * Builds a non-looping player over a custom track that loops the trimmed clip
+     * {@code [startMs, endMs)} until {@link #stopRinging()} or the ring duration timer ends it.
+     */
+    private MediaPlayer createCustomPlayer(File file, long startMs, long endMs) throws Exception {
         MediaPlayer player = new MediaPlayer();
         try {
             player.setAudioAttributes(ringtoneAttributes());
             player.setDataSource(file.getAbsolutePath());
             player.prepare();
             int trackMs = player.getDuration();
-            int offset = (int) Math.max(0L, Math.min(startMs, Integer.MAX_VALUE));
-            if (trackMs > 0 && offset >= trackMs - 250) {
-                Log.i(TAG, "Custom ringtone start offset " + offset + " ms is past track end ("
+            long start = Math.max(0L, Math.min(startMs, Integer.MAX_VALUE));
+            if (trackMs > 0 && start >= trackMs - 250) {
+                Log.i(TAG, "Custom ringtone start offset " + start + " ms is past track end ("
                         + trackMs + " ms), starting from 0");
-                offset = 0;
+                start = 0;
             }
-            final int loopStart = offset;
-            if (loopStart > 0) player.seekTo(loopStart);
+            long end = endMs;
+            if (trackMs > 0) {
+                if (end <= 0 || end > trackMs) end = trackMs;
+                if (end <= start + 250) {
+                    Log.i(TAG, "Custom ringtone trim end " + endMs + " ms is invalid (start="
+                            + start + ", track=" + trackMs + "), looping to track end");
+                    end = trackMs;
+                }
+            } else if (end <= start + 250) {
+                end = 0;
+            }
+            final int loopStart = (int) start;
+            final long clipMs = end > start ? end - start : 0L;
+            if (loopStart > 0) player.seekTo(loopStart, MediaPlayer.SEEK_CLOSEST);
             player.setLooping(false);
-            player.setOnCompletionListener(mp -> loopCustom(mp, loopStart));
+            lastLoopAt = SystemClock.uptimeMillis();
+            player.setOnCompletionListener(mp -> restartLoop(mp, loopStart, clipMs));
+            if (clipMs > 0) {
+                final long clip = clipMs;
+                final MediaPlayer looping = player;
+                final Runnable[] tick = new Runnable[1];
+                tick[0] = () -> {
+                    synchronized (RING_LOCK) {
+                        if (looping != ringtone) return;
+                    }
+                    if (!restartLoop(looping, loopStart, clip)) return;
+                    MAIN.postDelayed(tick[0], clip);
+                };
+                MAIN.postDelayed(tick[0], clip);
+            }
             Log.i(TAG, "Ringtone: custom " + file.getName() + " start=" + loopStart
+                    + "ms end=" + (end > 0 ? end : trackMs) + "ms clip=" + clipMs
                     + "ms track=" + trackMs + "ms");
             return player;
         } catch (Exception e) {
@@ -354,16 +400,25 @@ public class AlertService extends Service {
         }
     }
 
-    private static void loopCustom(MediaPlayer mp, int loopStart) {
+    /**
+     * Seeks back to the clip start and resumes playback. Both the clip timer and the completion
+     * listener call this; {@link #lastLoopAt} makes the second caller within half a clip a no-op.
+     * Returns false when this player is no longer the active ringtone.
+     */
+    private static boolean restartLoop(MediaPlayer mp, int loopStart, long clipMs) {
         synchronized (RING_LOCK) {
-            if (mp != ringtone) return;
+            if (mp != ringtone) return false;
+            long now = SystemClock.uptimeMillis();
+            if (clipMs > 0 && now - lastLoopAt < clipMs / 2) return true;
+            lastLoopAt = now;
         }
         try {
-            if (loopStart > 0) mp.seekTo(loopStart);
-            mp.start();
+            if (loopStart > 0) mp.seekTo(loopStart, MediaPlayer.SEEK_CLOSEST);
+            if (!mp.isPlaying()) mp.start();
         } catch (Exception e) {
             Log.w(TAG, "Custom ringtone loop failed: " + e.getMessage());
         }
+        return true;
     }
 
     /** Builds a looping player over the device's default ringtone. */
@@ -397,7 +452,7 @@ public class AlertService extends Service {
             if (cfg.useCustom) {
                 if (cfg.customFile != null) {
                     try {
-                        player = createCustomPlayer(cfg.customFile, cfg.startMs);
+                        player = createCustomPlayer(cfg.customFile, cfg.startMs, cfg.endMs);
                     } catch (Exception e) {
                         Log.w(TAG, "Custom ringtone failed (" + e.getMessage()
                                 + "), falling back to the default ringtone");

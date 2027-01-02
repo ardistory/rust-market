@@ -133,17 +133,32 @@ pub enum ChartStyle {
     Candles,
 }
 
+/// Upper bound for trim offsets, matching the old start-offset ceiling in ms.
+pub const MAX_TRIM_MS: u64 = 6 * 60 * 60 * 1000;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RingtoneSettings {
     pub use_custom: bool,
+    /// Start of the trimmed clip in whole seconds (kept for older readers/configs).
     pub start_sec: u32,
+    /// How long an alert rings (and previews loop) before stopping.
     pub duration_sec: u32,
+    /// Trim clip start in milliseconds; 0 with an unset end means the full track.
+    pub trim_start_ms: u64,
+    /// Trim clip end in milliseconds; 0 means until the end of the track.
+    pub trim_end_ms: u64,
 }
 
 impl Default for RingtoneSettings {
     fn default() -> Self {
-        Self { use_custom: false, start_sec: 0, duration_sec: 45 }
+        Self {
+            use_custom: false,
+            start_sec: 0,
+            duration_sec: 45,
+            trim_start_ms: 0,
+            trim_end_ms: 0,
+        }
     }
 }
 
@@ -151,6 +166,15 @@ impl RingtoneSettings {
     fn sanitize(&mut self) {
         self.start_sec = self.start_sec.min(3600);
         self.duration_sec = self.duration_sec.clamp(1, 3600);
+        // Old configs only had `start_sec`: migrate "start at N, loop to the end".
+        if self.trim_start_ms == 0 && self.trim_end_ms == 0 && self.start_sec > 0 {
+            self.trim_start_ms = self.start_sec as u64 * 1000;
+        }
+        self.trim_start_ms = self.trim_start_ms.min(MAX_TRIM_MS);
+        self.trim_end_ms = self.trim_end_ms.min(MAX_TRIM_MS);
+        if self.trim_end_ms != 0 && self.trim_end_ms <= self.trim_start_ms {
+            self.trim_end_ms = 0;
+        }
     }
 }
 
@@ -163,6 +187,12 @@ pub struct RingtoneMeta {
     pub name: String,
     #[serde(default, rename = "durationMs")]
     pub duration_ms: u64,
+    /// Full-scale waveform peaks (0..=100) extracted on Android by `RingtoneBridge`.
+    #[serde(default)]
+    pub waveform: Vec<u8>,
+    /// Wall-clock marker refreshed on every attach so Rust resets the trim for a new track.
+    #[serde(default, rename = "attachedAt")]
+    pub attached_at: u64,
 }
 
 fn default_watchlist() -> Vec<String> {
@@ -278,6 +308,10 @@ pub fn load_ringtone_meta() -> Option<RingtoneMeta> {
         meta.name = file.clone();
     }
     meta.file = file;
+    meta.waveform.truncate(2048);
+    for peak in &mut meta.waveform {
+        *peak = (*peak).min(100);
+    }
     Some(meta)
 }
 
@@ -308,7 +342,17 @@ pub fn import_ringtone(source: &Path) -> Option<RingtoneMeta> {
         return None;
     }
     atomic_write(&target, &bytes).ok()?;
-    let meta = RingtoneMeta { file: file_name, name, duration_ms: 0 };
+    let attached_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let meta = RingtoneMeta {
+        file: file_name,
+        name,
+        duration_ms: 0,
+        waveform: Vec::new(),
+        attached_at,
+    };
     let text = serde_json::to_string(&meta).ok()?;
     atomic_write(&ringtone_meta_path(), text.as_bytes()).ok()?;
     Some(meta)
@@ -357,5 +401,30 @@ mod tests {
         let clean = sanitize_watchlist(list);
         assert_eq!(clean.len(), 1);
         assert_eq!(clean[0], "ETHUSD");
+    }
+
+    #[test]
+    fn old_ringtone_config_migrates_start_into_trim_window() {
+        let mut ring: RingtoneSettings =
+            serde_json::from_str(r#"{"use_custom":true,"start_sec":60,"duration_sec":15}"#)
+                .expect("old config parses");
+        ring.sanitize();
+        assert_eq!(ring.trim_start_ms, 60_000);
+        assert_eq!(ring.trim_end_ms, 0);
+        assert_eq!(ring.duration_sec, 15);
+
+        let mut fresh: RingtoneSettings =
+            serde_json::from_str(r#"{"use_custom":true,"start_sec":0,"trim_start_ms":2000,"trim_end_ms":7000}"#)
+                .expect("new config parses");
+        fresh.sanitize();
+        assert_eq!((fresh.trim_start_ms, fresh.trim_end_ms), (2_000, 7_000));
+
+        let mut broken = RingtoneSettings {
+            trim_start_ms: 9_000,
+            trim_end_ms: 4_000,
+            ..RingtoneSettings::default()
+        };
+        broken.sanitize();
+        assert_eq!(broken.trim_end_ms, 0);
     }
 }

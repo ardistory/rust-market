@@ -1,7 +1,7 @@
 # Google Play Store listing — Rust Market
 
-Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.2.1**
-(`dev.rustmarket`, versionCode 7). Nothing in this folder is uploaded automatically; the Play
+Draft metadata, declarations and a step-by-step Console checklist for **Rust Market 0.3.0**
+(`dev.rustmarket`, versionCode 8). Nothing in this folder is uploaded automatically; the Play
 Console account, the AAB upload and the declarations are completed by the account owner.
 
 ## Build to upload
@@ -9,9 +9,9 @@ Console account, the AAB upload and the declarations are completed by the accoun
 | Item | Value |
 | --- | --- |
 | Package | `dev.rustmarket` |
-| Version | `0.2.1` (versionCode `7`) |
-| Bundle to upload | `dist/rust-market-0.2.1.aab` |
-| APK (GitHub / direct install only) | `dist/rust-market-0.2.1.apk` |
+| Version | `0.3.0` (versionCode `8`) |
+| Bundle to upload | `dist/rust-market-0.3.0.aab` |
+| APK (GitHub / direct install only) | `dist/rust-market-0.3.0.apk` |
 | Min SDK / target SDK | 26 / 36 (Android 16) |
 | Native ABIs | `arm64-v8a`, `x86_64` |
 | 16 KB page alignment | AAB `BundleConfig`: `PAGE_ALIGNMENT_16K`; ELF LOAD segments aligned to `0x4000` |
@@ -55,7 +55,7 @@ PRICE ALERTS THAT WORK IN THE BACKGROUND
 - Set alerts Above or Below any target price.
 - Choose the system ringtone or attach your own audio file as the alert sound.
 - Alert audio plays on the Android alarm stream, so it stays audible in Do Not Disturb when the DND policy allows alarms (keep alarm volume up; Total Silence blocks alarm audio).
-- Pick where playback starts and how long it rings, and preview the sound before you need it.
+- Trim your custom track with an Instagram-style waveform slider: drag the start and end handles or slide the highlighted clip, then pick how long the alert rings and preview the loop before you need it.
 - When an alert triggers, Rust Market shows a notification with a Stop sound action, vibrates, plays your ringtone and wakes the screen with a full-screen alert (requires full-screen notification permission on Android 14 and newer).
 - A foreground monitor runs in its own process, keeps checking your alerts while the app is in the background or swiped away from Recents, and is restored after reboot.
 
@@ -78,9 +78,9 @@ Short description:
 Full description: translate the English block above, keeping the same claims (no accounts, no
 ads, no tracking, biquote.io data source, not financial advice).
 
-### Release notes for 0.2.1 (max 500 characters)
+### Release notes for 0.3.0 (max 500 characters)
 
-> Alerts now play on the Android alarm stream, so the system ringtone and custom ringtone stay audible in Do Not Disturb when the DND policy allows alarms. Keep alarm volume up; Total Silence still blocks alarm audio.
+> Custom alert ringtones now have an Instagram-style waveform trimmer. Drag the start and end handles or slide the highlighted clip, then preview the trimmed loop. Ring duration and DND alarm audio are unchanged.
 
 ## Graphic assets
 
@@ -171,7 +171,7 @@ Upload the eight screenshots in the order above. All are real captures from the 
 2. **Create the app**: Play Console → Create app; app name `Rust Market: Price Alerts`,
    default language English (US), App, Free.
 3. **Upload the AAB**: Testing → Internal testing → Create new release → upload
-   `dist/rust-market-0.2.1.aab` → add release notes → save and roll out to internal testers.
+   `dist/rust-market-0.3.0.aab` → add release notes → save and roll out to internal testers.
    Add your own Google account as an internal tester, install from the Play link and smoke-test
    on a physical device. Remember to add the app to your testers list if you use a different
    account for Play.
@@ -183,13 +183,22 @@ Upload the eight screenshots in the order above. All are real captures from the 
    Collect feedback, fix issues, and upload a new AAB only when needed (versionCode must increase).
 7. **Apply for production access**: Play Console Home/Closed testing → Apply for production;
    complete the questions and submit. Wait for review (normally up to 7 days).
-8. **Production release**: Create a production release with `dist/rust-market-0.2.1.aab`, choose
+8. **Production release**: Create a production release with `dist/rust-market-0.3.0.aab`, choose
    countries, and roll out. A staged rollout (e.g. 20% → 50% → 100%) is optional.
 9. **After publishing**: keep the upload keystore safe for future releases; bump
    `versionCode`/`versionName` in `android/app/build.gradle.kts` for every new AAB.
 
 ## Testing already done (Android 16 / API 36, 16 KB page-size emulator)
 
+- 0.3.0 test: installed release-signed `dist/rust-market-0.3.0.apk` (versionCode 8) over 0.2.1.
+  The pre-existing attached 15 s WAV had its waveform backfilled automatically (`Waveform backfilled
+  for custom_ringtone.wav (240 buckets)`). Settings showed the waveform trimmer with Start / Clip /
+  End labels and no Start at selects. Dragging the start and end handles and sliding the highlighted
+  window updated the labels; after reopening Settings the trim persisted. Preview logged
+  `Ringtone: custom custom_ringtone.wav start=1366ms end=4472ms clip=3106ms track=6000ms` for an
+  attached 6 s test track and `dumpsys audio` showed the player still `state:started` after 6 s
+  (clip 3.1 s looped), on `usage=USAGE_ALARM`, `mutedState:none`; Stop ended playback. Attaching a
+  new track reset the trim to the full track and painted its 240-bucket waveform. No FATAL/ANR.
 - 0.2.1 test: installed release-signed `dist/rust-market-0.2.1.apk` (versionCode 7) over 0.2.0.
   With DND Priority enabled (`mInterruptionFilter=2`), previewing the system default ringtone and
   an attached custom WAV both started `MediaPlayer` with `usage=USAGE_ALARM` and `mutedState:none`

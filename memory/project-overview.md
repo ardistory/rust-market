@@ -10,21 +10,24 @@ metadata:
 Android (.apk, `dev.rustmarket`) + desktop price-alert app written in Rust with the CPUI 0.4.3 UI
 framework. Quotes from https://biquote.io/ (no API key). Features: live quotes & 1H sparklines,
 price alerts (vibrate, screen-on, full-screen alert, optional sound), alert history, pair search,
-custom watchlist, custom alert ringtone (file, duration, start offset), chart style (area/candles).
-Telegram integration is **not** implemented (only listed as an old "next step").
+custom watchlist, custom alert ringtone (file, duration, Instagram-style waveform trim),
+chart style (area/candles). Telegram integration is **not** implemented (only listed as an old
+"next step").
 
 ## Current Version & Deliverables
 
-- Version 0.2.1 (versionCode 7) = alert ringtone playback routed through Android's alarm stream
-  (`AudioAttributes.USAGE_ALARM` → `STREAM_ALARM`, system default + custom track), so alerts stay
-  audible in Do Not Disturb when the DND policy allows alarms. targetSdk 36, compileSdk 36,
-  minSdk 26, 16 KB page-size aligned. Local outputs: `dist\rust-market-0.2.1.apk`,
-  `dist\rust-market-0.2.1.aab` (arm64-v8a + x86_64) and
-  `dist\rust-market-0.2.1-windows-x64.exe`. Earlier builds: 0.1.0, 0.1.1, 0.1.2, 0.1.3
+- Version 0.3.0 (versionCode 8) = Instagram-style waveform trim slider for the custom alert
+  ringtone (draggable start/end handles, slide whole clip, 240-bucket waveform extracted on
+  Android, trimmed clip loops until ring duration). Builds on 0.2.1 (alarm-stream
+  `AudioAttributes.USAGE_ALARM` → `STREAM_ALARM`, audible in DND when alarms allowed). targetSdk 36,
+  compileSdk 36, minSdk 26, 16 KB page-size aligned. Local outputs: `dist\rust-market-0.3.0.apk`,
+  `dist\rust-market-0.3.0.aab` (arm64-v8a + x86_64) and
+  `dist\rust-market-0.3.0-windows-x64.exe`. Earlier builds: 0.1.0, 0.1.1, 0.1.2, 0.1.3
   (versionCode 4, Play-target baseline), 0.1.4 (versionCode 5, `:monitor` isolation),
-  0.2.0 (versionCode 6, pair-removal confirmation dialog + anti-crash hardening).
+  0.2.0 (versionCode 6, pair-removal confirmation dialog + anti-crash hardening),
+  0.2.1 (versionCode 7, DND alarm-stream audio).
 - GitHub: public repo <https://github.com/ardistory/rust-market> (branch `main`), releases
-  `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.2.0` and `v0.2.1` (Android APK + AAB + Windows x64 exe). APKs/AABs/exes are
+  `v0.1.2`, `v0.1.3`, `v0.1.4`, `v0.2.0`, `v0.2.1` and `v0.3.0` (Android APK + AAB + Windows x64 exe). APKs/AABs/exes are
   gitignored and published only as Release assets. Auth for pushes/API: token from
   `~/.config/opencode/opencode.jsonc` (`mcp.github.headers`), passed ephemerally via
   `GIT_CONFIG_*` env vars (never stored in remote/config).
@@ -34,12 +37,12 @@ Telegram integration is **not** implemented (only listed as an old "next step").
   <https://ardistory.github.io/rust-market/> and
   <https://ardistory.github.io/rust-market/privacy.html>. **Not yet published on Play**; user must
   own/verify Play Console account, supply public contact email, record FGS declaration video,
-  upload `rust-market-0.2.1.aab`.
+  upload `rust-market-0.3.0.aab`.
 - Release build: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
   (signs with `android/keystore.properties` if present). `cpui.abis` in `android/gradle.properties`
-  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.2.1.{apk,aab}`.
+  is `arm64-v8a,x86_64`. Copy outputs to `dist\rust-market-0.3.0.{apk,aab}`.
 - Desktop build: `cargo build --release` → `target\release\rust-market.exe`; copies to
-  `dist\rust-market-0.2.1-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
+  `dist\rust-market-0.3.0-windows-x64.exe`. Smoke-tested on Windows (launches, fetches symbols/cache,
   window `RustMarket` responding); full desktop UI interaction limited.
 
 ## Features Implemented in 0.1.2
@@ -60,21 +63,36 @@ Telegram integration is **not** implemented (only listed as an old "next step").
   (`chart_style: "Area" | "Candles"`, default Area). Card sparklines stay area-style; detail chart
   (and its "+" alert from chart) supports both; crosshair works for both.
 - **Settings drawer** (sliders icon top-right): Chart style; Alert ringtone → Sound (System default /
-  Custom track); audio card with track name + length + "Change audio file"; Ring duration select
-  (5,10,15,20,30,45,60,90,120,180,300 s; default 45); Start at → minutes 00..=15 + seconds 00..=55
-  step 5 (default 0:00); warning when start >= track length; Preview / Stop (Android only); Done.
+  Custom track); audio card with track name + length + "Change audio file"; **Waveform trim**
+  (0.3.0, CPUI canvas 104 px tall, 240 peaks, dimmed background, accent selection backdrop, tall
+  handle pills + grip): drag Start/End handles, slide highlighted window (keeps clip length), tap
+  outside jumps nearest handle to pointer (grab radius 22 px, min clip 1000 ms), Start / Clip / End
+  `mm:ss` labels; saves config on release. Ring duration select (5,10,15,20,30,45,60,90,120,180,300 s;
+  default 45); Preview / Stop (Android only); Done.
 - **Custom ringtone pipeline**:
   - Java `RingtoneBridge.pickAudio(activity)` opens DocumentsUI (`audio/*`), copies chosen file to
-    `files/rust-market/custom_ringtone.<ext>`, writes `ringtone.json`
-    `{"file":"custom_ringtone.<ext>","name":"...","durationMs":...}` (MediaMetadataRetriever).
-  - Rust polls `ringtone.json` every 700 ms; desktop `config::import_ringtone` writes same format
-    (durationMs 0) using cpui `FileDialog`.
-  - `config.json` `ringtone: {use_custom, start_sec, duration_sec}`.
-  - `AlertService` rebuilds `RingtoneConfig` on each trigger/preview: custom `MediaPlayer`
-    (non-looping) → `prepare()`, `seekTo(loopStart)`, loops back on completion, auto-stops after
-    `duration_sec` via `STOP_RING`; falls back to default ringtone if disabled/unattached/failed;
-    if `start >= trackMs - 250` falls back to 0 with a log warning. `ACTION_PREVIEW` handled after
-    `startForeground`; `ACTION_STOP_RING` returns before `startForeground`.
+    `files/rust-market/custom_ringtone.<ext>`, decodes waveform peaks via `MediaExtractor` +
+    `MediaCodec` (240 normalized 0..100 buckets, PCM16/float, stride sampling, first 20 min, stall
+    guard), writes `ringtone.json`
+    `{"file","name","durationMs","attachedAt","waveform"}` (MediaMetadataRetriever for duration).
+    Old attachments without waveform trigger `RingtoneBridge.ensureWaveform` (`fillMissingWaveform`)
+    on the Rust side; metadata writes are serialized by `META_LOCK` and atomic.
+  - Rust polls `ringtone.json` every 700 ms; an `attachedAt` change resets `trim_start_ms`/
+    `trim_end_ms`/`start_sec` to the full track and saves; desktop `config::import_ringtone` writes
+    the same format (durationMs 0, `attached_at` set) using cpui `FileDialog`.
+  - `config.json` `ringtone: {use_custom, start_sec, duration_sec, trim_start_ms, trim_end_ms}`.
+    `start_sec` mirrors trim start (older readers); `trim_end_ms == 0` means until track end; old
+    configs with only `start_sec > 0` migrate to `trim_start_ms = start_sec * 1000`; sanitize caps at
+    `MAX_TRIM_MS` (6 h); trim math lives in `src/waveform.rs` (`effective_range`, `grab_at`,
+    `drag_range`, `x_to_ms`, `draw`).
+  - `AlertService` rebuilds `RingtoneConfig` on each trigger/preview: reads `trim_start_ms`/
+    `trim_end_ms` (falling back to `start_sec * 1000`), custom `MediaPlayer` (non-looping) →
+    `prepare()`, `seekTo(start, SEEK_CLOSEST)`, loops trimmed clip `[start,end)` via main-handler
+    clip timer + completion listener (`restartLoop`, `lastLoopAt` double-loop guard), auto-stops
+    after `duration_sec` via `STOP_RING`; falls back to default ringtone if disabled/unattached/
+    failed; invalid start/end falls back to 0 / track end with a log warning. Logs
+    `Ringtone: custom <file> start=...ms end=...ms clip=...ms track=...ms`. `ACTION_PREVIEW` handled
+    after `startForeground`; `ACTION_STOP_RING` returns before `startForeground`.
   - 0.2.1: both `MediaPlayer` and default `Ringtone` set `ringtoneAttributes()` to
     `USAGE_ALARM` + `CONTENT_TYPE_SONIFICATION`, routing playback to `STREAM_ALARM`. Under DND
     Priority on API 36, `dumpsys audio` now reports `usage=USAGE_ALARM ... mutedState:none` for
@@ -85,7 +103,7 @@ Telegram integration is **not** implemented (only listed as an old "next step").
     symbols format prices correctly in alerts/notifications.
 - **JNI bridge** (`src/android.rs`): `cpui::AndroidApp` stored in `OnceLock`; `JavaVM::from_raw(app.vm_as_ptr())`,
   `attach_current_thread`, `with_local_frame(8, …)`, `JObject::from_raw(env, app.activity_as_ptr())`,
-  `env.call_static_method(jni_str!("dev/rustmarket/RingtoneBridge"), jni_str!("pickAudio"|"preview"|"stop"),
+  `env.call_static_method(jni_str!("dev/rustmarket/RingtoneBridge"), jni_str!("pickAudio"|"preview"|"stop"|"ensureWaveform"),
   jni_sig!("(Landroid/app/Activity;)V"), &[JValue::Object(activity)])`.
 
 ## Architecture / Files
@@ -100,7 +118,8 @@ rust-market/
 │   ├── alert.rs            # Alert, Condition (Above/Below)
 │   ├── biquote.rs          # BiquoteClient (latest, ohlc, symbols), cache
 │   ├── chart.rs            # price_chart (area/candles), hit-test helpers
-│   ├── config.rs           # Config, ChartStyle, RingtoneSettings, RingtoneMeta, normalize_symbol, import_ringtone
+│   ├── waveform.rs         # trim math (effective_range/grab_at/drag_range) + waveform painter + tests
+│   ├── config.rs           # Config, ChartStyle, RingtoneSettings (trim_start_ms/trim_end_ms), RingtoneMeta (waveform/attached_at), normalize_symbol, import_ringtone
 │   └── android.rs          # JNI calls to dev.rustmarket.RingtoneBridge (Android only)
 ├── android/app/src/main/
 │   ├── AndroidManifest.xml # MainActivity (NativeActivity subclass, configChanges list), AlertActivity (UI process), AlertService + BootReceiver (:monitor process, stopWithTask=false)
@@ -181,12 +200,13 @@ rust-market/
   `adb shell dumpsys audio | Select-String 'state:started'`.
 - Test audio file: `S:\Downloads\cache\opencode\test_ringtone.wav` (75 s, 8 kHz tones), also on emulator
   `/sdcard/Download/test_ringtone.wav` (picked via DocumentsUI → `custom_ringtone.wav`, durationMs 75000).
-- Current emulator persisted state (2027-01-02 after 0.2.1 tests): watchlist default minus BTCUSD
+- Current emulator persisted state (2027-01-02 after 0.3.0 tests): watchlist default minus BTCUSD
   (XAUUSD, USTEC, USOIL, EURUSD, GBPUSD), chart_style Area, ringtone settings custom track with
-  `ring.wav` attached (`custom_ringtone.wav`, 15 s tone generated at
-  `%LOCALAPPDATA%\Temp\opencode-adb\ring.wav`, pushed to `/sdcard/Download/ring.wav`), alerts:
-  BTCUSD Above 1.00 and BTCUSD Below 47173.33 (both triggered; kept after removing BTCUSD from
-  watchlist). Installed package is the release-signed 0.2.1 APK (versionCode 7).
+  `music.wav` attached (`custom_ringtone.wav`, 6 s amplitude-burst WAV generated at
+  `%LOCALAPPDATA%\Temp\opencode-adb\music.wav`, pushed to `/sdcard/Download/music.wav`; trim
+  1366..4472 ms, waveform 240 buckets), alerts: BTCUSD Above 1.00 and BTCUSD Below 47173.33 (both
+  triggered; kept after removing BTCUSD from watchlist). Installed package is the release-signed
+  0.3.0 APK (versionCode 8).
   Triggered-alert state lives in Java SharedPreferences `KEY_TRIGGERED` (`SYMBOL|Above|price`) in
   the `:monitor` process so a triggered alert does not retrigger until price crosses back; use new
   values to test.
@@ -231,6 +251,38 @@ rust-market/
   minSdk=32 (device-optimized, expected).
 - No `FATAL EXCEPTION` / `Fatal signal` / `ANR in` / native linker errors in logcat.
 - Screenshots: `S:\Downloads\cache\opencode\p36_*.png`.
+
+### Verified on Emulator API 36 / 16 KB pages (0.3.0 — waveform trim slider)
+
+- Rust: `cargo test --lib` 8 tests pass (waveform range/drag/x-ms round trip + old
+  `start_sec` migration + config sanitize/atomic). `cargo build --release` clean, no warnings.
+- Android: `.\android\gradlew.bat -p android assembleRelease bundleRelease --console=plain`
+  BUILD SUCCESSFUL. `dist\rust-market-0.3.0.apk` (12,539,095 bytes, sha256
+  `6DFDB403C0EA683485F0BAE6A8F7559F2D3B4144443163A22C610E4B3D722B62`),
+  `dist\rust-market-0.3.0.aab` (5,577,716 bytes, sha256
+  `E1E1D74B6E085B426D6D88163EAE49E9FBD41CA95BF683F0A0180CFBE42CC755`). `bundletool validate`
+  passes; manifest `versionCode=8`, `versionName=0.3.0`, minSdk 26, targetSdk 36; `apksigner verify`
+  cert SHA-256 `2d672b460f84afc01d5b851136d4139afd960f0c23ff4042c78bae72ff203b6d`.
+- Desktop: `dist\rust-market-0.3.0-windows-x64.exe` (6,038,016 bytes, sha256
+  `3A0D6997B69443E786683370A68305994B93B340765340B807F524281C0DC8FB`).
+- Installed 0.3.0 APK over 0.2.1 (`versionCode=8`, `versionName=0.3.0`). Old attached 15 s
+  `ring.wav` had no waveform: Rust requested backfill, log
+  `Waveform backfilled for custom_ringtone.wav (240 buckets)`; Settings showed the waveform canvas
+  and Start/Clip/End labels with no Start at selects. Dragged start handle (00:03), end handle
+  (00:11), slid window (00:07–00:15); labels updated live. A first build did not persist trim on
+  release because the in-memory config already held the new values; fixed save gating
+  (`(changed && trim_drag.is_none()) || trim_commit`). Rebuilt, reinstalled, dragged 00:03–00:11,
+  force-stopped and relaunched: Settings restored Start 00:03 / Clip 00:07 / End 00:11; Preview
+  logged `start=3424ms end=11232ms clip=7808ms`.
+- Attached a new 6 s amplitude-burst WAV (`music.wav`, 240 waveform buckets) via DocumentsUI:
+  trim reset to 00:00–00:06 and the waveform painted 9 visible bursts. Preview after trimming to
+  `start=1366ms end=4472ms clip=3106ms track=6000ms`: `dumpsys audio` showed the `MediaPlayer`
+  still `state:started` at 6 s (past the 3.1 s clip, so the clip loop works),
+  `usage=USAGE_ALARM content=CONTENT_TYPE_SONIFICATION mutedState:none`; Stop removed the player.
+  Repeated under DND Priority (`mInterruptionFilter=2`): same `USAGE_ALARM` / `mutedState:none`;
+  DND restored to off (`mInterruptionFilter=1`). No `FATAL EXCEPTION`/`ANR in` in logcat.
+- Screenshots: `%LOCALAPPDATA%\Temp\opencode-adb\{settings1..5,persist,music_attached,music_trimmed}.png`;
+  `docs/screenshots/settings.png` updated to the trimmed waveform capture (`music_trimmed.png`).
 
 ### Verified on Emulator API 36 / 16 KB pages (0.2.1 — DND alarm stream)
 
